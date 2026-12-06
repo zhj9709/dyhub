@@ -716,18 +716,52 @@ curl -X POST http://${base}/api/webhooks \\
     }
   }
 
+  /** 重算未读：标记为未读、且仍在视口下方的条数；已经滚进视口的行顺手清掉未读标记 */
+  function recountUnread() {
+    const bottom = feedEl.getBoundingClientRect().bottom;
+    let n = 0;
+    const kids = feedEl.children;
+    for (let i = kids.length - 1; i >= 0; i--) {
+      const el = kids[i];
+      if (!el.classList.contains('ev')) continue;
+      const unread = el.dataset.unread === '1';
+      if (el.getBoundingClientRect().top >= bottom - 4) {
+        if (unread) n++;
+        continue;
+      }
+      if (!unread) break; // 未读区是连续的尾部：遇到已读行说明已经数完了
+      delete el.dataset.unread; // 这一行已经露出来了，算已读
+    }
+    return n;
+  }
+
+  /** 贴到底部：视口下方的未读都变成已读 */
+  function markAllRead() {
+    for (const el of feedEl.querySelectorAll('[data-unread]')) delete el.dataset.unread;
+    unseenEvents = 0;
+  }
+
+  let scrollRaf = null;
   feedEl.addEventListener('scroll', () => {
     const atBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight <= AT_BOTTOM_PX;
-    if (atBottom) unseenEvents = 0;
-    if (atBottom !== feedAtBottom) {
-      feedAtBottom = atBottom;
+    if (atBottom !== feedAtBottom) feedAtBottom = atBottom;
+    if (atBottom) {
+      markAllRead();
       updateToBottomBtn();
+      return;
     }
+    // 往下滚时重算，未读数字随「还没看到的条数」减少；rAF 节流避免滚动卡顿
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = null;
+      unseenEvents = recountUnread();
+      updateToBottomBtn();
+    });
   });
 
   function scrollFeedToBottom(smooth) {
     feedAtBottom = true;
-    unseenEvents = 0;
+    markAllRead();
     updateToBottomBtn();
     feedEl.scrollTo({ top: feedEl.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   }
@@ -772,7 +806,8 @@ curl -X POST http://${base}/api/webhooks \\
     if (feedAtBottom) {
       feed.scrollTop = feed.scrollHeight;
     } else if (!el.classList.contains('lv-hide')) {
-      unseenEvents++; // 只统计用户真正看得见的新事件
+      el.dataset.unread = '1'; // 离开底部期间到达的新事件，滚到它时才清标记
+      unseenEvents++;
       updateToBottomBtn();
     }
   }
