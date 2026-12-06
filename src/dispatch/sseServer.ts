@@ -1,13 +1,13 @@
 /**
  * SSE 事件分发 —— 面向浏览器等原生支持 EventSource 的消费端
  *
- * 客户端：new EventSource('/api/events?roomId=xxx&types=chat,gift')
- * 服务端将匹配的标准化事件以 SSE 格式推送。
+ * 客户端：new EventSource('/api/events?roomId=xxx&types=chat,gift&minPayLevel=20&minDiamond=10')
+ * 服务端将匹配的标准化事件以 SSE 格式推送。minPayLevel / minFansLevel / minDiamond 为下限（选填）。
  */
 
 import type { FastifyInstance } from 'fastify';
 import { EventBus } from '../pipeline/eventBus.js';
-import { eventMatches, type DanmakuEvent, type EventFilter } from '../types/events.js';
+import { eventMatches, parseThreshold, type DanmakuEvent, type EventFilter } from '../types/events.js';
 import type { Collector } from '../collector/collector.js';
 
 export function registerSseRoute(app: FastifyInstance, bus: EventBus, collector: Collector): void {
@@ -15,7 +15,13 @@ export function registerSseRoute(app: FastifyInstance, bus: EventBus, collector:
     const query = req.query as Record<string, string | undefined>;
     const roomId = query.roomId ?? undefined;
     const types = (query.types ?? '').split(',').filter(Boolean) as any[];
-    const filter: EventFilter = { roomId, type: types.length ? types : undefined };
+    const filter: EventFilter = {
+      roomId,
+      type: types.length ? types : undefined,
+      minPayLevel: parseThreshold(query.minPayLevel),
+      minFansLevel: parseThreshold(query.minFansLevel),
+      minGiftDiamond: parseThreshold(query.minDiamond),
+    };
 
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',

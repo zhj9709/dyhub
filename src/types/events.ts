@@ -137,10 +137,22 @@ export type DanmakuEvent =
   | RoomStatusEvent
   | UnknownEvent;
 
-/** 事件订阅过滤器：可订阅全部，或按 roomId / type 过滤 */
+/**
+ * 事件订阅过滤器：可订阅全部，或按 roomId / type / 用户等级过滤
+ *
+ * 等级过滤只作用于「带 user 的事件」：payLevel 缺失视为 0，低于阈值即不通过；
+ * 没有 user 的事件（room / roomStatus / unknown）不受等级过滤影响。
+ * 钻石过滤只作用于 gift 事件。与 type 组合时全部条件都要满足。
+ */
 export interface EventFilter {
   roomId?: string;
   type?: DanmakuEventType | DanmakuEventType[];
+  /** 财富 / 荣誉等级下限（弹幕名字前那个数字，User.payGrade.level） */
+  minPayLevel?: number;
+  /** 粉丝团等级下限（User.fansClub.data.level） */
+  minFansLevel?: number;
+  /** 礼物钻石数下限：仅作用于 gift 事件，缺失按 0 处理 */
+  minGiftDiamond?: number;
 }
 
 export function eventMatches(ev: DanmakuEvent, filter?: EventFilter): boolean {
@@ -150,5 +162,18 @@ export function eventMatches(ev: DanmakuEvent, filter?: EventFilter): boolean {
     const types = Array.isArray(filter.type) ? filter.type : [filter.type];
     if (!types.includes(ev.type)) return false;
   }
+  if (ev.user) {
+    if (filter.minPayLevel && (ev.user.payLevel ?? 0) < filter.minPayLevel) return false;
+    if (filter.minFansLevel && (ev.user.fansClub?.level ?? 0) < filter.minFansLevel) return false;
+  }
+  // 钻石下限只针对礼物：其余事件没有 diamondCount，不该被它筛掉
+  if (ev.type === 'gift' && filter.minGiftDiamond && (ev.data.diamondCount ?? 0) < filter.minGiftDiamond) return false;
   return true;
+}
+
+/** 解析订阅参数里的数值阈值（等级 / 钻石）：非数字 / ≤0 / 空值一律视为未设置（不过滤） */
+export function parseThreshold(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }

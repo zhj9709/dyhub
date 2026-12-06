@@ -14,6 +14,7 @@ import * as loginWindow from '../collector/loginWindow.js';
 import { EventBus } from '../pipeline/eventBus.js';
 import { WebhookDispatcher } from '../dispatch/webhook.js';
 import { registerSseRoute } from '../dispatch/sseServer.js';
+import { parseThreshold } from '../types/events.js';
 
 /**
  * 房间号归一化：兼容全角数字（中文输入法）、直接粘贴的直播间 URL、
@@ -206,11 +207,14 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   app.get('/api/webhooks', async () => ({ webhooks: deps.webhookDispatcher.listTargets() }));
 
   app.post('/api/webhooks', async (req, reply) => {
-    const { roomId, url, secret, types } = (req.body ?? {}) as {
+    const { roomId, url, secret, types, minPayLevel, minFansLevel, minDiamond } = (req.body ?? {}) as {
       roomId?: string;
       url?: string;
       secret?: string;
       types?: string[];
+      minPayLevel?: number | string;
+      minFansLevel?: number | string;
+      minDiamond?: number | string;
     };
     if (!roomId || !url) return reply.code(400).send({ error: 'roomId 与 url 必填' });
     const target = {
@@ -219,6 +223,9 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
       url,
       secret,
       types,
+      minPayLevel: parseThreshold(minPayLevel),
+      minFansLevel: parseThreshold(minFansLevel),
+      minGiftDiamond: parseThreshold(minDiamond),
     };
     deps.webhookDispatcher.addTarget(target);
     // 订阅房间未活跃时自动触发采集（roomId 为 * 时不针对具体房间，跳过）

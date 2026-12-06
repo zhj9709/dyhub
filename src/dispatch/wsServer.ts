@@ -1,14 +1,14 @@
 /**
  * WebSocket 事件分发 —— 面向实时消费端（网页弹幕墙 / 弹幕游戏 / 数据看板）
  *
- * 客户端连接：ws://host:port/ws?roomId=xxx&types=chat,gift,member
- * 服务端将匹配的标准化事件以 JSON 推送。
+ * 客户端连接：ws://host:port/ws?roomId=xxx&types=chat,gift&minPayLevel=20&minFansLevel=5&minDiamond=10
+ * 服务端将匹配的标准化事件以 JSON 推送。minPayLevel / minFansLevel / minDiamond 为下限（选填，minDiamond 仅作用于礼物）。
  */
 
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer } from 'node:http';
 import { EventBus } from '../pipeline/eventBus.js';
-import { eventMatches, type DanmakuEvent, type EventFilter } from '../types/events.js';
+import { eventMatches, parseThreshold, type DanmakuEvent, type EventFilter } from '../types/events.js';
 import type { Collector, RoomInfo } from '../collector/collector.js';
 
 export class WsDispatcher {
@@ -28,11 +28,14 @@ export class WsDispatcher {
       const types = (url.searchParams.get('types') ?? '')
         .split(',')
         .filter(Boolean) as EventFilter['type'] extends any[] ? any[] : any[];
-      const filter: EventFilter = { roomId, type: types.length ? types : undefined };
+      const minPayLevel = parseThreshold(url.searchParams.get('minPayLevel'));
+      const minFansLevel = parseThreshold(url.searchParams.get('minFansLevel'));
+      const minGiftDiamond = parseThreshold(url.searchParams.get('minDiamond'));
+      const filter: EventFilter = { roomId, type: types.length ? types : undefined, minPayLevel, minFansLevel, minGiftDiamond };
       this.clients.set(ws, filter);
       ws.on('close', () => this.clients.delete(ws));
       ws.on('error', () => this.clients.delete(ws));
-      ws.send(JSON.stringify({ type: '__hello', roomId, types, ts: Date.now() }));
+      ws.send(JSON.stringify({ type: '__hello', roomId, types, minPayLevel, minFansLevel, minGiftDiamond, ts: Date.now() }));
 
       // 订阅者接入即连接：房间未活跃时自动触发采集，并向客户端推送连接进度
       if (roomId) this.autoConnectRoom(ws, roomId);

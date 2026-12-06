@@ -15,6 +15,12 @@ export interface WebhookTarget {
   url: string;
   secret?: string;
   types?: string[];        // 订阅哪些事件类型
+  /** 财富 / 荣誉等级下限（选填，与 WS/SSE 的 minPayLevel 同义） */
+  minPayLevel?: number;
+  /** 粉丝团等级下限（选填） */
+  minFansLevel?: number;
+  /** 礼物钻石数下限（选填，仅作用于 gift 事件） */
+  minGiftDiamond?: number;
 }
 
 export class WebhookDispatcher {
@@ -42,8 +48,15 @@ export class WebhookDispatcher {
 
   private deliver(ev: DanmakuEvent): void {
     for (const t of this.targets) {
-      if (t.roomId !== '*' && t.roomId !== ev.roomId) continue;
-      if (t.types && t.types.length && !t.types.includes(ev.type)) continue;
+      // 与 WS / SSE 共用同一套过滤语义（房间 / 类型 / 等级下限）
+      const filter: EventFilter = {
+        roomId: t.roomId === '*' ? undefined : t.roomId,
+        type: t.types && t.types.length ? (t.types as EventFilter['type']) : undefined,
+        minPayLevel: t.minPayLevel,
+        minFansLevel: t.minFansLevel,
+        minGiftDiamond: t.minGiftDiamond,
+      };
+      if (!eventMatches(ev, filter)) continue;
       this.post(t, ev);
     }
   }
