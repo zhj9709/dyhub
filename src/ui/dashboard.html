@@ -80,7 +80,16 @@
   .filters input { accent-color: var(--accent-dark); }
 
   .feed { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 6px; }
-  .ev { display: flex; gap: 10px; align-items: baseline; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 13px; animation: fadein 0.25s; }
+  .feed-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
+  /* 回到底部按钮：仅在离开底部时出现；count 为离开期间的新事件数 */
+  .to-bottom { position: absolute; right: 20px; bottom: 20px; width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--border); background: var(--card); color: var(--accent-dark); display: none; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 6px 18px rgba(0,0,0,.14); transition: transform .15s, background .15s; z-index: 5; }
+  .to-bottom.show { display: flex; }
+  .to-bottom:hover { background: #f7f7f5; transform: translateY(-1px); }
+  .to-bottom:active { transform: translateY(0); }
+  .to-bottom svg { width: 18px; height: 18px; }
+  .to-bottom .count { position: absolute; top: -6px; right: -6px; box-sizing: border-box; min-width: 19px; height: 19px; padding: 0 4px; border-radius: 10px; background: #d9534f; color: #fff; font-size: 10px; font-weight: 700; display: none; align-items: center; justify-content: center; }
+  .ev { display: flex; gap: 10px; align-items: center; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 13px; animation: fadein 0.25s; }
+  .ev.lv-hide { display: none; }
   @keyframes fadein { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; } }
   .tag { flex: 0 0 auto; font-size: 11px; padding: 2px 8px; border-radius: 20px; color: #fff; }
   .tag.chat { background: var(--chat); } .tag.gift { background: var(--gift); } .tag.member { background: var(--member); }
@@ -89,6 +98,16 @@
   .avatar { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%; object-fit: cover; align-self: center; background: #eee; }
   .avatar-fallback { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
   .ev .what { flex: 1; word-break: break-word; }
+  /* 用户等级徽标：财富/荣誉等级（单号前那个数字）与粉丝团等级；字段缺失时不渲染 */
+  .lv { flex: 0 0 auto; align-self: center; font-size: 10px; line-height: 1; padding: 2px 5px; border-radius: 4px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .lv-pay { background: #fff3cc; color: #8a5a00; border: 1px solid #f0d089; }
+  .lv-fans { background: #ffe9db; color: #9c4f16; border: 1px solid #f2cbaf; }
+  /* 等级下限筛选：0 表示不过滤 */
+  .lv-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .lv-filter label { font-size: 12px; display: flex; align-items: center; gap: 4px; background: #f4f4f2; border-radius: 20px; padding: 4px 10px; }
+  .lv-filter input { width: 40px; border: none; background: transparent; font-size: 12px; color: var(--text); outline: none; text-align: center; font-variant-numeric: tabular-nums; }
+  .lv-filter input.wide { width: 58px; }
+  .lv-filter .hint { font-size: 10px; color: var(--muted); }
   .emoji-img { display: inline-block; width: 20px; height: 20px; vertical-align: middle; margin: 0 1px; border-radius: 3px; object-fit: cover; }
   .test-feed .emoji-img { width: 16px; height: 16px; }
   .emoji-img.sticker { width: 48px; height: 48px; border-radius: 6px; object-fit: contain; }
@@ -219,6 +238,12 @@
           <label><input type="checkbox" value="roomStatus" />状态</label>
           <label><input type="checkbox" value="unknown" />其他</label>
         </div>
+        <div class="lv-filter">
+          <label title="只显示财富（荣誉）等级不低于该值的用户事件">财富 ≥ <input id="minPayLevel" type="number" min="0" max="99" step="1" placeholder="0" /></label>
+          <label title="只显示粉丝团等级不低于该值的用户事件">粉丝团 ≥ <input id="minFansLevel" type="number" min="0" max="99" step="1" placeholder="0" /></label>
+          <label title="只显示钻石数不低于该值的礼物（1 钻的人气票可用它挡掉）">礼物 ≥ <input id="minDiamond" class="wide" type="number" min="0" max="99999" step="1" placeholder="0" /> 钻</label>
+          <span class="hint">0 = 不过滤</span>
+        </div>
       </div>
       <div>
         <div class="panel-title">查看房间</div>
@@ -228,8 +253,14 @@
         </div>
       </div>
     </aside>
-    <div class="feed" id="feed">
-      <div class="empty" id="empty">暂无事件。连接直播间后，实时弹幕将显示在这里。</div>
+    <div class="feed-wrap">
+      <div class="feed" id="feed">
+        <div class="empty" id="empty">暂无事件。连接直播间后，实时弹幕将显示在这里。</div>
+      </div>
+      <button class="to-bottom" id="btnToBottom" title="回到最新" aria-label="回到最新">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14" /><path d="M19 12l-7 7-7-7" /></svg>
+        <span class="count" id="toBottomCount"></span>
+      </button>
     </div>
   </div>
 </div>
@@ -242,7 +273,7 @@
       <h3><span class="badge ws">WebSocket</span>实时推送 · 低延迟</h3>
       <div class="addr" id="wsAddr"></div>
       <div class="params">
-        参数：<b>roomId</b>（选填，即连接时输入的直播间号 / live.douyin.com 链接尾号，如 708764876300；留空 = 订阅全部房间混流）· <b>types</b>（逗号分隔，chat,gift,member,follow,like,room,unknown）
+        参数：<b>roomId</b>（选填，即连接时输入的直播间号 / live.douyin.com 链接尾号，如 708764876300；留空 = 订阅全部房间混流）· <b>types</b>（逗号分隔，chat,gift,member,follow,like,room,unknown）· <b>minPayLevel</b>（选填，财富/荣誉等级下限，如 20）· <b>minFansLevel</b>（选填，粉丝团等级下限）· <b>minDiamond</b>（选填，礼物钻石下限，仅作用于礼物）
         <br/>场景：网页弹幕墙 / 弹幕游戏 / 实时看板
       </div>
       <pre><code id="wsCode"></code></pre>
@@ -252,7 +283,7 @@
       <h3><span class="badge sse">SSE</span>EventSource · 一行接入</h3>
       <div class="addr" id="sseAddr"></div>
       <div class="params">
-        参数：同 WebSocket（<b>roomId</b> / <b>types</b>），GET 请求
+        参数：同 WebSocket（<b>roomId</b> / <b>types</b> / <b>minPayLevel</b> / <b>minFansLevel</b> / <b>minDiamond</b>），GET 请求
         <br/>场景：浏览器原生订阅，无需额外依赖
       </div>
       <pre><code id="sseCode"></code></pre>
@@ -262,7 +293,7 @@
       <h3><span class="badge wh">Webhook</span>服务端回调 · 签名鉴权</h3>
       <div class="addr">POST /api/webhooks</div>
       <div class="params">
-        请求体：<b>roomId</b>（必填）· <b>url</b>（必填，接收地址）· <b>secret</b>（选填，HMAC-SHA256 签名）
+        请求体：<b>roomId</b>（必填）· <b>url</b>（必填，接收地址）· <b>secret</b>（选填，HMAC-SHA256 签名）· <b>types</b>（选填，事件类型）· <b>minPayLevel</b> / <b>minFansLevel</b> / <b>minDiamond</b>（选填，等级与礼物钻石下限）
         <br/>事件 POST 到 url，签名头：<b>X-DyHub-Signature: sha256=&lt;hmac&gt;</b>
       </div>
       <pre><code id="whCode"></code></pre>
@@ -425,7 +456,7 @@ curl -X POST http://${base}/api/webhooks \\
     const giftIcon = (ev.type === 'gift' && ev.data?.giftIcon)
       ? `<img src="${escapeHtml(ev.data.giftIcon)}" referrerpolicy="no-referrer" style="width:18px;height:18px;vertical-align:middle;border-radius:3px;object-fit:cover;flex:0 0 auto;" onerror="this.style.display='none'" /> `
       : '';
-    line.innerHTML = `<span style="color:#999;flex:0 0 auto">${t}</span> <span class="ty">[${label[ev.type] || ev.type}]</span>${av}${giftIcon}<span style="color:#4a90b8">${escapeHtml(who)}</span> <span>${ev.type === 'chat' ? renderChatContent(ev.data) : escapeHtml(String(what))}</span>`;
+    line.innerHTML = `<span style="color:#999;flex:0 0 auto">${t}</span> <span class="ty">[${label[ev.type] || ev.type}]</span>${av}${giftIcon}<span style="color:#4a90b8">${escapeHtml(who)}</span>${levelChips(ev.user)} <span>${ev.type === 'chat' ? renderChatContent(ev.data) : escapeHtml(String(what))}</span>`;
     feed.appendChild(line);
     while (feed.children.length > 300) feed.removeChild(feed.firstChild);
     feed.scrollTop = feed.scrollHeight;
@@ -503,11 +534,51 @@ curl -X POST http://${base}/api/webhooks \\
   // ---- 监控视图逻辑 ----
   // 查看房间：'all' = 全部房间混流；否则为单个 roomId（前端过滤，切换即时生效）
   let currentRoom = 'all';
+  // 滚动跟随状态（声明提前，switchRoom 初始化时可能先被调用）
+  let feedAtBottom = true;
+  let unseenEvents = 0;
+  // 刷新后待恢复的房间与账号（房间/账号列表都是异步加载的，先记下来）
+  let pendingRoomId = null;
+  let savedAccountId = '';
+
+  // ---- 本地记忆：左侧筛选 / 选择项写进 localStorage，刷新后自动恢复 ----
+  // 全部读写都包在 try 里：隐私模式或禁用存储时静默降级，不影响页面功能。
+  const LS_PREFIX = 'dyhub.';
+  function lsGet(key, fallback) {
+    try {
+      const raw = localStorage.getItem(LS_PREFIX + key);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch { return fallback; }
+  }
+  function lsSet(key, value) {
+    try { localStorage.setItem(LS_PREFIX + key, JSON.stringify(value)); } catch {}
+  }
+  /** 首屏恢复：事件类型勾选、等级下限；房间与账号留到各自列表加载后再套用 */
+  function restoreUiPrefs() {
+    const types = lsGet('types', null);
+    if (Array.isArray(types)) {
+      document.querySelectorAll('#filters input').forEach((i) => { i.checked = types.includes(i.value); });
+    }
+    const pay = Number(lsGet('minPay', 0)) || 0;
+    const fans = Number(lsGet('minFans', 0)) || 0;
+    const diamond = Number(lsGet('minDiamond', 0)) || 0;
+    $('minPayLevel').value = pay > 0 ? String(pay) : '';
+    $('minFansLevel').value = fans > 0 ? String(fans) : '';
+    $('minDiamond').value = diamond > 0 ? String(diamond) : '';
+    pendingRoomId = String(lsGet('room', 'all') || 'all');
+    savedAccountId = String(lsGet('account', '') || '');
+  }
   const roomSelect = $('roomSelect');
   function switchRoom(rid) {
     currentRoom = rid;
+    pendingRoomId = null; // 用户手动切换后不再恢复上次的房间
+    lsSet('room', rid);
     const feed = $('feed');
     feed.innerHTML = `<div class="empty">正在查看${rid === 'all' ? '全部房间（混流）' : '房间 ' + rid}…</div>`;
+    // 清空后重新贴到底部
+    feedAtBottom = true;
+    unseenEvents = 0;
+    updateToBottomBtn();
     // 同步房间列表高亮
     document.querySelectorAll('.room-item').forEach(el => el.classList.toggle('active', el.dataset.room === rid));
   }
@@ -515,8 +586,13 @@ curl -X POST http://${base}/api/webhooks \\
 
   function connectWS() {
     const types = [...document.querySelectorAll('#filters input:checked')].map(i => i.value).join(',');
+    const lv = filterParams();
     const params = new URLSearchParams();
     if (types) params.set('types', types);
+    // 下限交给服务端过滤（省带宽）；页面侧另有渲染时兜底隐藏
+    if (lv.pay > 0) params.set('minPayLevel', String(lv.pay));
+    if (lv.fans > 0) params.set('minFansLevel', String(lv.fans));
+    if (lv.diamond > 0) params.set('minDiamond', String(lv.diamond));
     ws = new WebSocket(`${wsProto}://${base}/ws?${params}`);
     ws.onopen = () => {};
     ws.onclose = () => { setTimeout(connectWS, 3000); };
@@ -581,6 +657,64 @@ curl -X POST http://${base}/api/webhooks \\
     render(ev);
   }
 
+  // ---- 下限筛选（仅影响本页展示）----
+  // 读三个输入框：非数字 / ≤0 视为不过滤；与服务端 minPayLevel / minFansLevel / minDiamond 语义一致。
+  function filterParams() {
+    const read = (id) => {
+      const n = Number($(id).value);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    };
+    return { pay: read('minPayLevel'), fans: read('minFansLevel'), diamond: read('minDiamond') };
+  }
+  /** 该行是否应被下限过滤隐藏：等级只作用于带 user 的事件，钻石只作用于礼物 */
+  function rowHidden(el) {
+    const p = filterParams();
+    if (el.dataset.user === '1') {
+      if (p.pay > 0 && Number(el.dataset.pay || 0) < p.pay) return true;
+      if (p.fans > 0 && Number(el.dataset.fans || 0) < p.fans) return true;
+    }
+    if (el.dataset.gift === '1' && p.diamond > 0 && Number(el.dataset.diamond || 0) < p.diamond) return true;
+    return false;
+  }
+  /** 阈值变化后立即重算已渲染的行，不用等重连 */
+  function applyRowFilter() {
+    for (const el of $('feed').children) {
+      if (el.classList.contains('ev')) el.classList.toggle('lv-hide', rowHidden(el));
+    }
+  }
+
+  // ---- 滚动跟随：贴着底部时自动跟最新；往上翻看历史就停住，并出现「回到最新」按钮 ----
+  const feedEl = $('feed');
+  const AT_BOTTOM_PX = 32; // 距底部 32px 内视为"在底部"（吸收取整误差）
+
+  function updateToBottomBtn() {
+    $('btnToBottom').classList.toggle('show', !feedAtBottom);
+    const badge = $('toBottomCount');
+    if (unseenEvents > 0) {
+      badge.textContent = unseenEvents > 99 ? '99+' : String(unseenEvents);
+      badge.style.display = 'flex';
+    } else {
+      badge.style.display = 'none';
+    }
+  }
+
+  feedEl.addEventListener('scroll', () => {
+    const atBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight <= AT_BOTTOM_PX;
+    if (atBottom) unseenEvents = 0;
+    if (atBottom !== feedAtBottom) {
+      feedAtBottom = atBottom;
+      updateToBottomBtn();
+    }
+  });
+
+  function scrollFeedToBottom(smooth) {
+    feedAtBottom = true;
+    unseenEvents = 0;
+    updateToBottomBtn();
+    feedEl.scrollTo({ top: feedEl.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  }
+  $('btnToBottom').addEventListener('click', () => scrollFeedToBottom(true));
+
   /** 把一条事件渲染到实时流；what 可覆盖默认文案（礼物合并后传入最终数量） */
   function render(ev, whatOverride) {
     const feed = $('feed');
@@ -600,12 +734,43 @@ curl -X POST http://${base}/api/webhooks \\
     if (whatOverride !== undefined) what = whatOverride;
     const el = document.createElement('div');
     el.className = 'ev';
+    // 等级 / 钻石数据挂在行上，供下限筛选即时重算
+    el.dataset.user = ev.user ? '1' : '';
+    el.dataset.pay = String(ev.user?.payLevel ?? 0);
+    el.dataset.fans = String(ev.user?.fansClub?.level ?? 0);
+    el.dataset.gift = ev.type === 'gift' ? '1' : '';
+    el.dataset.diamond = String(ev.data?.diamondCount ?? 0);
     const tm = new Date(ev.receivedAt || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
     const avatarHtml = avatarHTML(ev.user);
-    el.innerHTML = `<span class="tag ${ev.type}">${label[ev.type] || ev.type}</span><span class="roompill">${escapeHtml(String(ev.roomId))}</span>${avatarHtml}<span class="who">${escapeHtml(who)}</span><span class="what">${what}</span><span class="tm">${tm}</span>`;
+    el.innerHTML = `<span class="tag ${ev.type}">${label[ev.type] || ev.type}</span><span class="roompill">${escapeHtml(String(ev.roomId))}</span>${avatarHtml}<span class="who">${escapeHtml(who)}</span>${levelChips(ev.user)}<span class="what">${what}</span><span class="tm">${tm}</span>`;
+    if (rowHidden(el)) el.classList.add('lv-hide');
     feed.appendChild(el);
-    while (feed.children.length > 800) feed.removeChild(feed.firstChild);
-    feed.scrollTop = feed.scrollHeight;
+    while (feed.children.length > 800) {
+      // 优先丢弃被下限过滤掉的行，避免它们挤占可见历史
+      const victim = Array.prototype.find.call(feed.children, (c) => c.classList.contains('lv-hide')) || feed.firstChild;
+      feed.removeChild(victim);
+    }
+    // 只有原本就贴着底部才继续跟随；用户翻看历史时保持位置不动
+    if (feedAtBottom) {
+      feed.scrollTop = feed.scrollHeight;
+    } else if (!el.classList.contains('lv-hide')) {
+      unseenEvents++; // 只统计用户真正看得见的新事件
+      updateToBottomBtn();
+    }
+  }
+  // 等级徽标：财富/荣誉等级（user.payLevel）与粉丝团等级（user.fansClub.level）。
+  // 抖音对部分消息不下发这两个字段（实测约 2% / 13% 缺失），缺失时整枚徽标不渲染，避免显示成假的 0 级。
+  function levelChips(user) {
+    if (!user) return '';
+    let html = '';
+    const pay = Number(user.payLevel);
+    if (pay > 0) html += `<span class="lv lv-pay" title="财富等级 ${pay} 级">Lv${pay}</span>`;
+    const fans = Number(user.fansClub?.level);
+    if (fans > 0) {
+      const tip = user.fansClub?.name ? `${user.fansClub.name} · 粉丝团 ${fans} 级` : `粉丝团 ${fans} 级`;
+      html += `<span class="lv lv-fans" title="${escapeHtml(tip)}">团${fans}</span>`;
+    }
+    return html;
   }
   // 头像 HTML：有 URL 用 img（no-referrer 防图床 403），失败回退首字圆形
   function avatarHTML(user) {
@@ -628,8 +793,10 @@ curl -X POST http://${base}/api/webhooks \\
       const roomIds = s.rooms.map(r => String(r.roomId));
       // 对接演示地址跟随第一个已连接房间（短号），无房间时回退示例号
       renderDemo(roomIds[0] || '708764876300');
-      const prev = roomSelect.value;
+      const prev = pendingRoomId ?? roomSelect.value;
       const cur = roomIds.includes(prev) ? prev : 'all';
+      // 恢复成功才消费掉待恢复项；房间还没被服务端恢复时留到下次刷新再试
+      if (cur === prev) pendingRoomId = null;
       roomSelect.innerHTML = '<option value="all">全部房间（混流）</option>' +
         roomIds.map(id => `<option value="${id}">${id}</option>`).join('');
       roomSelect.value = cur;
@@ -807,7 +974,24 @@ curl -X POST http://${base}/api/webhooks \\
     if (v !== e.target.value) e.target.value = v;
   });
   $('roomInput').addEventListener('keydown', e => { if (e.key === 'Enter') connect(); });
-  document.querySelectorAll('#filters input').forEach(i => i.addEventListener('change', () => { if (ws) ws.close(); }));
+  document.querySelectorAll('#filters input').forEach(i => i.addEventListener('change', () => {
+    lsSet('types', [...document.querySelectorAll('#filters input:checked')].map(x => x.value));
+    if (ws) ws.close();
+  }));
+  $('accountSelect').addEventListener('change', () => lsSet('account', $('accountSelect').value));
+  // 下限筛选：输入即重算已渲染的行（立即生效），并防抖重连让服务端按新阈值过滤后续事件
+  let lvReconnectTimer = null;
+  ['minPayLevel', 'minFansLevel', 'minDiamond'].forEach((id) => {
+    $(id).addEventListener('input', () => {
+      applyRowFilter();
+      const p = filterParams();
+      lsSet('minPay', p.pay);
+      lsSet('minFans', p.fans);
+      lsSet('minDiamond', p.diamond);
+      clearTimeout(lvReconnectTimer);
+      lvReconnectTimer = setTimeout(() => { if (ws) ws.close(); }, 600);
+    });
+  });
   setInterval(() => { $('stRate').textContent = (rateCounter * 60 / 30).toFixed(0); rateCounter = 0; refresh(); }, 30000);
   // ---- 账号管理 ----
   let accounts = [];
@@ -871,6 +1055,8 @@ curl -X POST http://${base}/api/webhooks \\
     sel.innerHTML = '<option value="">默认账号</option>' +
       accounts.filter(a => a.name !== '默认').map(a => `<option value="${a.id}">${escapeHtml(a.name)}${a.hasLogin ? '' : '（未登录）'}</option>`).join('');
     if (prev) sel.value = prev;
+    // 恢复上次选择的账号：选项里存在才套用，账号已被删除时保持默认
+    if (!prev && savedAccountId && [...sel.options].some((o) => o.value === savedAccountId)) sel.value = savedAccountId;
   }
 
   async function refreshAccounts() {
@@ -965,6 +1151,8 @@ curl -X POST http://${base}/api/webhooks \\
       loginTimer = setInterval(pollLogin, 1500);
     }
   }).catch(() => {});
+  // 先恢复本地记忆（勾选 / 等级 / 房间 / 账号），再建立订阅与首次拉取
+  restoreUiPrefs();
   refreshAccounts();
 
   connectWS();
