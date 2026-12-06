@@ -140,8 +140,8 @@ export type DanmakuEvent =
 /**
  * 事件订阅过滤器：可订阅全部，或按 roomId / type / 用户等级过滤
  *
- * 等级过滤只作用于「带 user 的事件」：payLevel 缺失视为 0，低于阈值即不通过；
- * 没有 user 的事件（room / roomStatus / unknown）不受等级过滤影响。
+ * 等级过滤只作用于「已知等级且带 user 的事件」：payLevel 为 0 或缺失表示用户在抖音开启了等级隐藏，
+ * 这类用户不参与等级过滤（放行），避免整条事件消失；没有 user 的事件同样不受影响。
  * 钻石过滤只作用于 gift 事件。与 type 组合时全部条件都要满足。
  */
 export interface EventFilter {
@@ -163,8 +163,11 @@ export function eventMatches(ev: DanmakuEvent, filter?: EventFilter): boolean {
     if (!types.includes(ev.type)) return false;
   }
   if (ev.user) {
-    if (filter.minPayLevel && (ev.user.payLevel ?? 0) < filter.minPayLevel) return false;
-    if (filter.minFansLevel && (ev.user.fansClub?.level ?? 0) < filter.minFansLevel) return false;
+    // 已知等级低于阈值才拦；0 / 缺失代表用户隐藏了等级，放行（控制台会标成 Lv?）
+    const payLevel = ev.user.payLevel ?? 0;
+    if (filter.minPayLevel && payLevel > 0 && payLevel < filter.minPayLevel) return false;
+    const fansLevel = ev.user.fansClub?.level ?? 0;
+    if (filter.minFansLevel && fansLevel > 0 && fansLevel < filter.minFansLevel) return false;
   }
   // 钻石下限只针对礼物：其余事件没有 diamondCount，不该被它筛掉
   if (ev.type === 'gift' && filter.minGiftDiamond && (ev.data.diamondCount ?? 0) < filter.minGiftDiamond) return false;

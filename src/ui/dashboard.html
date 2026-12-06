@@ -102,6 +102,8 @@
   .lv { flex: 0 0 auto; align-self: center; font-size: 10px; line-height: 1; padding: 2px 5px; border-radius: 4px; font-weight: 700; font-variant-numeric: tabular-nums; }
   .lv-pay { background: #fff3cc; color: #8a5a00; border: 1px solid #f0d089; }
   .lv-fans { background: #ffe9db; color: #9c4f16; border: 1px solid #f2cbaf; }
+  /* 等级隐藏：用户在抖音开启了隐私设置，等级下发为 0 */
+  .lv-hidden { background: #f2f2f0; color: #8a8a90; border: 1px solid #e0e0dc; }
   /* 等级下限筛选：0 表示不过滤 */
   .lv-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .lv-filter label { font-size: 12px; display: flex; align-items: center; gap: 4px; background: #f4f4f2; border-radius: 20px; padding: 4px 10px; }
@@ -239,8 +241,8 @@
           <label><input type="checkbox" value="unknown" />其他</label>
         </div>
         <div class="lv-filter">
-          <label title="只显示财富（荣誉）等级不低于该值的用户事件">财富 ≥ <input id="minPayLevel" type="number" min="0" max="99" step="1" placeholder="0" /></label>
-          <label title="只显示粉丝团等级不低于该值的用户事件">粉丝团 ≥ <input id="minFansLevel" type="number" min="0" max="99" step="1" placeholder="0" /></label>
+          <label title="只显示财富（荣誉）等级不低于该值的用户事件；等级已隐藏的用户（Lv?）不受此限制">财富 ≥ <input id="minPayLevel" type="number" min="0" max="99" step="1" placeholder="0" /></label>
+          <label title="只显示粉丝团等级不低于该值的用户事件；未加入粉丝团的用户不受此限制">粉丝团 ≥ <input id="minFansLevel" type="number" min="0" max="99" step="1" placeholder="0" /></label>
           <label title="只显示钻石数不低于该值的礼物（1 钻的人气票可用它挡掉）">礼物 ≥ <input id="minDiamond" class="wide" type="number" min="0" max="99999" step="1" placeholder="0" /> 钻</label>
           <span class="hint">0 = 不过滤</span>
         </div>
@@ -666,12 +668,14 @@ curl -X POST http://${base}/api/webhooks \\
     };
     return { pay: read('minPayLevel'), fans: read('minFansLevel'), diamond: read('minDiamond') };
   }
-  /** 该行是否应被下限过滤隐藏：等级只作用于带 user 的事件，钻石只作用于礼物 */
+  /** 该行是否应被下限过滤隐藏：等级只作用于已知等级的事件（隐藏等级放行），钻石只作用于礼物 */
   function rowHidden(el) {
     const p = filterParams();
     if (el.dataset.user === '1') {
-      if (p.pay > 0 && Number(el.dataset.pay || 0) < p.pay) return true;
-      if (p.fans > 0 && Number(el.dataset.fans || 0) < p.fans) return true;
+      const pay = Number(el.dataset.pay || 0);
+      if (p.pay > 0 && pay > 0 && pay < p.pay) return true; // pay = 0 表示等级隐藏，放行
+      const fans = Number(el.dataset.fans || 0);
+      if (p.fans > 0 && fans > 0 && fans < p.fans) return true;
     }
     if (el.dataset.gift === '1' && p.diamond > 0 && Number(el.dataset.diamond || 0) < p.diamond) return true;
     return false;
@@ -759,12 +763,14 @@ curl -X POST http://${base}/api/webhooks \\
     }
   }
   // 等级徽标：财富/荣誉等级（user.payLevel）与粉丝团等级（user.fansClub.level）。
-  // 抖音对部分消息不下发这两个字段（实测约 2% / 13% 缺失），缺失时整枚徽标不渲染，避免显示成假的 0 级。
+  // 抖音对开启隐私的用户下发 payLevel = 0 且不带勋章，此时显示灰色 Lv? 而不是假的 0 级。
+  // 400 条样本里约 1% 是这种情况；粉丝团等级缺失则只是"未加入"，不显示徽标。
   function levelChips(user) {
     if (!user) return '';
     let html = '';
     const pay = Number(user.payLevel);
     if (pay > 0) html += `<span class="lv lv-pay" title="财富等级 ${pay} 级">Lv${pay}</span>`;
+    else html += `<span class="lv lv-hidden" title="等级已隐藏（用户在抖音关闭了等级展示）">Lv?</span>`;
     const fans = Number(user.fansClub?.level);
     if (fans > 0) {
       const tip = user.fansClub?.name ? `${user.fansClub.name} · 粉丝团 ${fans} 级` : `粉丝团 ${fans} 级`;
