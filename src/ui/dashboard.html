@@ -110,6 +110,8 @@
   .lv-filter input { width: 40px; border: none; background: transparent; font-size: 12px; color: var(--text); outline: none; text-align: center; font-variant-numeric: tabular-nums; }
   .lv-filter input.wide { width: 58px; }
   .lv-filter .hint { font-size: 10px; color: var(--muted); }
+  .lv-filter label.switch { cursor: pointer; }
+  .lv-filter label.switch input { width: auto; accent-color: var(--accent-dark); }
   .emoji-img { display: inline-block; width: 20px; height: 20px; vertical-align: middle; margin: 0 1px; border-radius: 3px; object-fit: cover; }
   .test-feed .emoji-img { width: 16px; height: 16px; }
   .emoji-img.sticker { width: 48px; height: 48px; border-radius: 6px; object-fit: contain; }
@@ -244,6 +246,7 @@
           <label title="只显示财富（荣誉）等级不低于该值的用户事件；等级已隐藏的用户（Lv?）不受此限制">财富 ≥ <input id="minPayLevel" type="number" min="0" max="99" step="1" placeholder="0" /></label>
           <label title="只显示粉丝团等级不低于该值的用户事件；未加入粉丝团的用户不受此限制">粉丝团 ≥ <input id="minFansLevel" type="number" min="0" max="99" step="1" placeholder="0" /></label>
           <label title="只显示钻石数不低于该值的礼物（1 钻的人气票可用它挡掉）">礼物 ≥ <input id="minDiamond" class="wide" type="number" min="0" max="99999" step="1" placeholder="0" /> 钻</label>
+          <label class="switch" title="取消勾选后，把等级已隐藏（Lv?）的用户按 0 级处理，设置财富下限时一并过滤掉"><input type="checkbox" id="includeHidden" checked />含等级隐藏</label>
           <span class="hint">0 = 不过滤</span>
         </div>
       </div>
@@ -275,7 +278,7 @@
       <h3><span class="badge ws">WebSocket</span>实时推送 · 低延迟</h3>
       <div class="addr" id="wsAddr"></div>
       <div class="params">
-        参数：<b>roomId</b>（选填，即连接时输入的直播间号 / live.douyin.com 链接尾号，如 708764876300；留空 = 订阅全部房间混流）· <b>types</b>（逗号分隔，chat,gift,member,follow,like,room,unknown）· <b>minPayLevel</b>（选填，财富/荣誉等级下限，如 20）· <b>minFansLevel</b>（选填，粉丝团等级下限）· <b>minDiamond</b>（选填，礼物钻石下限，仅作用于礼物）
+        参数：<b>roomId</b>（选填，即连接时输入的直播间号 / live.douyin.com 链接尾号，如 708764876300；留空 = 订阅全部房间混流）· <b>types</b>（逗号分隔，chat,gift,member,follow,like,room,unknown）· <b>minPayLevel</b>（选填，财富/荣誉等级下限，如 20）· <b>minFansLevel</b>（选填，粉丝团等级下限）· <b>minDiamond</b>（选填，礼物钻石下限，仅作用于礼物）· <b>excludeHiddenLevel</b>（选填，=1 时把等级隐藏的用户按 0 级过滤）
         <br/>场景：网页弹幕墙 / 弹幕游戏 / 实时看板
       </div>
       <pre><code id="wsCode"></code></pre>
@@ -285,7 +288,7 @@
       <h3><span class="badge sse">SSE</span>EventSource · 一行接入</h3>
       <div class="addr" id="sseAddr"></div>
       <div class="params">
-        参数：同 WebSocket（<b>roomId</b> / <b>types</b> / <b>minPayLevel</b> / <b>minFansLevel</b> / <b>minDiamond</b>），GET 请求
+        参数：同 WebSocket（<b>roomId</b> / <b>types</b> / <b>minPayLevel</b> / <b>minFansLevel</b> / <b>minDiamond</b> / <b>excludeHiddenLevel</b>），GET 请求
         <br/>场景：浏览器原生订阅，无需额外依赖
       </div>
       <pre><code id="sseCode"></code></pre>
@@ -295,7 +298,7 @@
       <h3><span class="badge wh">Webhook</span>服务端回调 · 签名鉴权</h3>
       <div class="addr">POST /api/webhooks</div>
       <div class="params">
-        请求体：<b>roomId</b>（必填）· <b>url</b>（必填，接收地址）· <b>secret</b>（选填，HMAC-SHA256 签名）· <b>types</b>（选填，事件类型）· <b>minPayLevel</b> / <b>minFansLevel</b> / <b>minDiamond</b>（选填，等级与礼物钻石下限）
+        请求体：<b>roomId</b>（必填）· <b>url</b>（必填，接收地址）· <b>secret</b>（选填，HMAC-SHA256 签名）· <b>types</b>（选填，事件类型）· <b>minPayLevel</b> / <b>minFansLevel</b> / <b>minDiamond</b> / <b>excludeHiddenLevel</b>（选填，等级与礼物钻石下限）
         <br/>事件 POST 到 url，签名头：<b>X-DyHub-Signature: sha256=&lt;hmac&gt;</b>
       </div>
       <pre><code id="whCode"></code></pre>
@@ -567,6 +570,8 @@ curl -X POST http://${base}/api/webhooks \\
     $('minPayLevel').value = pay > 0 ? String(pay) : '';
     $('minFansLevel').value = fans > 0 ? String(fans) : '';
     $('minDiamond').value = diamond > 0 ? String(diamond) : '';
+    // 默认勾选：等级隐藏的用户照常显示
+    $('includeHidden').checked = lsGet('includeHidden', true) !== false;
     pendingRoomId = String(lsGet('room', 'all') || 'all');
     savedAccountId = String(lsGet('account', '') || '');
   }
@@ -595,6 +600,8 @@ curl -X POST http://${base}/api/webhooks \\
     if (lv.pay > 0) params.set('minPayLevel', String(lv.pay));
     if (lv.fans > 0) params.set('minFansLevel', String(lv.fans));
     if (lv.diamond > 0) params.set('minDiamond', String(lv.diamond));
+    // 取消「含等级隐藏」时才需要把这个开关发给服务端（默认放行）
+    if (lv.pay > 0 && !$('includeHidden').checked) params.set('excludeHiddenLevel', '1');
     ws = new WebSocket(`${wsProto}://${base}/ws?${params}`);
     ws.onopen = () => {};
     ws.onclose = () => { setTimeout(connectWS, 3000); };
@@ -668,12 +675,19 @@ curl -X POST http://${base}/api/webhooks \\
     };
     return { pay: read('minPayLevel'), fans: read('minFansLevel'), diamond: read('minDiamond') };
   }
-  /** 该行是否应被下限过滤隐藏：等级只作用于已知等级的事件（隐藏等级放行），钻石只作用于礼物 */
+  /** 该行是否应被下限过滤隐藏：等级只作用于已知等级的事件（隐藏等级由开关决定），钻石只作用于礼物 */
   function rowHidden(el) {
     const p = filterParams();
     if (el.dataset.user === '1') {
       const pay = Number(el.dataset.pay || 0);
-      if (p.pay > 0 && pay > 0 && pay < p.pay) return true; // pay = 0 表示等级隐藏，放行
+      if (p.pay > 0) {
+        if (pay === 0) {
+          // 等级隐藏（Lv?）：默认放行；关掉「含等级隐藏」后按 0 级处理
+          if (!$('includeHidden').checked) return true;
+        } else if (pay < p.pay) {
+          return true;
+        }
+      }
       const fans = Number(el.dataset.fans || 0);
       if (p.fans > 0 && fans > 0 && fans < p.fans) return true;
     }
@@ -997,6 +1011,13 @@ curl -X POST http://${base}/api/webhooks \\
       clearTimeout(lvReconnectTimer);
       lvReconnectTimer = setTimeout(() => { if (ws) ws.close(); }, 600);
     });
+  });
+  // 「含等级隐藏」开关：立即重算，并重连让服务端同步过滤
+  $('includeHidden').addEventListener('change', () => {
+    applyRowFilter();
+    lsSet('includeHidden', $('includeHidden').checked);
+    clearTimeout(lvReconnectTimer);
+    lvReconnectTimer = setTimeout(() => { if (ws) ws.close(); }, 600);
   });
   setInterval(() => { $('stRate').textContent = (rateCounter * 60 / 30).toFixed(0); rateCounter = 0; refresh(); }, 30000);
   // ---- 账号管理 ----

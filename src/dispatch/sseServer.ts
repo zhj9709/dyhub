@@ -7,7 +7,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { EventBus } from '../pipeline/eventBus.js';
-import { eventMatches, parseThreshold, type DanmakuEvent, type EventFilter } from '../types/events.js';
+import { eventMatches, parseFlag, parseThreshold, type DanmakuEvent, type EventFilter } from '../types/events.js';
 import type { Collector } from '../collector/collector.js';
 
 export function registerSseRoute(app: FastifyInstance, bus: EventBus, collector: Collector): void {
@@ -21,6 +21,7 @@ export function registerSseRoute(app: FastifyInstance, bus: EventBus, collector:
       minPayLevel: parseThreshold(query.minPayLevel),
       minFansLevel: parseThreshold(query.minFansLevel),
       minGiftDiamond: parseThreshold(query.minDiamond),
+      excludeHiddenLevel: parseFlag(query.excludeHiddenLevel),
     };
 
     reply.raw.writeHead(200, {

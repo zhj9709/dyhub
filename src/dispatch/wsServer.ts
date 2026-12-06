@@ -8,7 +8,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer } from 'node:http';
 import { EventBus } from '../pipeline/eventBus.js';
-import { eventMatches, parseThreshold, type DanmakuEvent, type EventFilter } from '../types/events.js';
+import { eventMatches, parseFlag, parseThreshold, type DanmakuEvent, type EventFilter } from '../types/events.js';
 import type { Collector, RoomInfo } from '../collector/collector.js';
 
 export class WsDispatcher {
@@ -31,11 +31,12 @@ export class WsDispatcher {
       const minPayLevel = parseThreshold(url.searchParams.get('minPayLevel'));
       const minFansLevel = parseThreshold(url.searchParams.get('minFansLevel'));
       const minGiftDiamond = parseThreshold(url.searchParams.get('minDiamond'));
-      const filter: EventFilter = { roomId, type: types.length ? types : undefined, minPayLevel, minFansLevel, minGiftDiamond };
+      const excludeHiddenLevel = parseFlag(url.searchParams.get('excludeHiddenLevel'));
+      const filter: EventFilter = { roomId, type: types.length ? types : undefined, minPayLevel, minFansLevel, minGiftDiamond, excludeHiddenLevel };
       this.clients.set(ws, filter);
       ws.on('close', () => this.clients.delete(ws));
       ws.on('error', () => this.clients.delete(ws));
-      ws.send(JSON.stringify({ type: '__hello', roomId, types, minPayLevel, minFansLevel, minGiftDiamond, ts: Date.now() }));
+      ws.send(JSON.stringify({ type: '__hello', roomId, types, minPayLevel, minFansLevel, minGiftDiamond, excludeHiddenLevel, ts: Date.now() }));
 
       // 订阅者接入即连接：房间未活跃时自动触发采集，并向客户端推送连接进度
       if (roomId) this.autoConnectRoom(ws, roomId);

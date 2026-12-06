@@ -21,6 +21,8 @@ export interface WebhookTarget {
   minFansLevel?: number;
   /** 礼物钻石数下限（选填，仅作用于 gift 事件） */
   minGiftDiamond?: number;
+  /** 是否把等级隐藏（payLevel = 0）的用户一并过滤掉（选填，默认放行） */
+  excludeHiddenLevel?: boolean;
 }
 
 export class WebhookDispatcher {
@@ -55,6 +57,7 @@ export class WebhookDispatcher {
         minPayLevel: t.minPayLevel,
         minFansLevel: t.minFansLevel,
         minGiftDiamond: t.minGiftDiamond,
+        excludeHiddenLevel: t.excludeHiddenLevel,
       };
       if (!eventMatches(ev, filter)) continue;
       this.post(t, ev);

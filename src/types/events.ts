@@ -153,6 +153,11 @@ export interface EventFilter {
   minFansLevel?: number;
   /** 礼物钻石数下限：仅作用于 gift 事件，缺失按 0 处理 */
   minGiftDiamond?: number;
+  /**
+   * 设置 minPayLevel 时，是否把「等级隐藏」（payLevel = 0）的用户一并过滤掉。
+   * 默认 false = 放行（隐藏等级的弹幕仍然显示）；true = 按 0 级处理，低于阈值即拦。
+   */
+  excludeHiddenLevel?: boolean;
 }
 
 export function eventMatches(ev: DanmakuEvent, filter?: EventFilter): boolean {
@@ -163,9 +168,15 @@ export function eventMatches(ev: DanmakuEvent, filter?: EventFilter): boolean {
     if (!types.includes(ev.type)) return false;
   }
   if (ev.user) {
-    // 已知等级低于阈值才拦；0 / 缺失代表用户隐藏了等级，放行（控制台会标成 Lv?）
+    // 已知等级低于阈值才拦；payLevel = 0 代表用户隐藏了等级，是否放行由 excludeHiddenLevel 决定
     const payLevel = ev.user.payLevel ?? 0;
-    if (filter.minPayLevel && payLevel > 0 && payLevel < filter.minPayLevel) return false;
+    if (filter.minPayLevel) {
+      if (payLevel === 0) {
+        if (filter.excludeHiddenLevel) return false;
+      } else if (payLevel < filter.minPayLevel) {
+        return false;
+      }
+    }
     const fansLevel = ev.user.fansClub?.level ?? 0;
     if (filter.minFansLevel && fansLevel > 0 && fansLevel < filter.minFansLevel) return false;
   }
@@ -179,4 +190,9 @@ export function parseThreshold(raw: unknown): number | undefined {
   if (raw === undefined || raw === null || raw === '') return undefined;
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
+/** 解析订阅参数里的布尔开关：'1' / 'true' / 'yes' 视为 true，其余（含空值）为 false */
+export function parseFlag(raw: unknown): boolean {
+  return ['1', 'true', 'yes'].includes(String(raw ?? '').trim().toLowerCase());
 }
