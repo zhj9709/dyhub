@@ -14,6 +14,7 @@ import { fetchRoomMeta } from './roomMeta.js';
 import type { RoomMeta } from './roomMeta.js';
 import type { RawProtoMessage } from '../proto/douyin.proto.js';
 import * as accountStore from './accountStore.js';
+import * as roomStore from './roomStore.js';
 
 /** 采集会话的统一形状（LiveSession / LightweightSession 都实现） */
 export interface SessionLike {
@@ -100,16 +101,76 @@ export class Collector {
     if (this.onStatusChange) {
       this.statusTimer = setInterval(() => this.pollStatuses(), 2000);
     }
+    this.restoreRooms();
+  }
+
+  /**
+   * 启动时从 data/rooms.json 恢复房间列表。
+   *
+   * 恢复出来的房间统一是「已停止」保留态（saved），启动时不会自动建连 —— 连接由用户在
+   * 控制台手动点「连接」触发（WS / SSE 订阅者主动指定 roomId 时仍按既有逻辑自动连接）。
+   * 账号绑定一并恢复，否则重连会落到默认账号上导致登录态错位；
+   * 若绑定的账号已被删除，则丢弃该绑定（下次落盘时自然清理）。
+   */
+  private restoreRooms(): void {
+    for (const rec of roomStore.loadRooms()) {
+      const roomId = rec.roomId;
+      if (this.sessions.has(roomId) || this.saved.has(roomId)) continue;
+      const accountId = rec.accountId && accountStore.getAccount(rec.accountId) ? rec.accountId : undefined;
+      const meta = rec.meta ?? null;
+      this.saved.set(roomId, {
+        meta,
+        msgCount: 0,
+        stoppedAt: rec.updatedAt || Date.now(),
+        accountId,
+      });
+      if (meta) this.metas.set(roomId, meta);
+      if (accountId) this.roomAccounts.set(roomId, accountId);
+    }
+  }
+
+  /**
+   * 把当前房间列表（活跃会话 + 已停止保留）落盘。
+   *
+   * 同步写小 JSON，房间数量级很小，不引入 debounce —— 保证 disconnectAll 后
+   * process.exit 之前的最后一次写入不会丢。
+   */
+  private persistRooms(): void {
+    const records: roomStore.RoomRecord[] = [];
+    const now = Date.now();
+    for (const roomId of this.sessions.keys()) {
+      records.push({
+        roomId,
+        accountId: this.roomAccounts.get(roomId),
+        meta: this.metas.get(roomId) ?? null,
+        updatedAt: now,
+      });
+    }
+    for (const [roomId, s] of this.saved) {
+      records.push({
+        roomId,
+        accountId: this.roomAccounts.get(roomId) ?? s.accountId,
+        meta: s.meta,
+        updatedAt: now,
+      });
+    }
+    roomStore.saveRooms(records);
   }
 
   /**
    * 连接并开始采集一个直播间（若房间处于”已停止”保留态，直接恢复）。
    * 并发调用同一 roomId 只触发一次实际连接，复用进行中的 Promise —— 多个订阅者
    * 同时接入同一房间时不会重复开浏览器页面 / 重复建 wss。
-   * opts.accountId：指定账号 ID，该房间使用此账号的 cookie；不传时使用默认账号。
+   * opts.accountId：指定账号 ID，该房间使用此账号的 cookie；不传时沿用该房间既有绑定
+   * （含从 data/rooms.json 恢复的绑定），仍无绑定才用默认账号。
    */
   async connect(roomId: string, opts?: { accountId?: string }): Promise<RoomInfo> {
-    const accountId = opts?.accountId ?? accountStore.getDefaultAccountId();
+    // 账号优先级：显式指定 > 该房间既有绑定（含从 data/rooms.json 恢复的绑定）> 默认账号。
+    // 沿用绑定很关键：WS / SSE 订阅触发的 autoConnect 不带账号，若不沿用就会把恢复的房间
+    // 改绑到默认账号上，登录态与订阅上下文一起错位。
+    const bound = this.roomAccounts.get(roomId) ?? this.saved.get(roomId)?.accountId;
+    const boundAccountId = bound && accountStore.getAccount(bound) ? bound : undefined;
+    const accountId = opts?.accountId ?? boundAccountId ?? accountStore.getDefaultAccountId();
     if (!accountId) throw new RoomActionError('没有可用的账号，请先在控制台创建', 400);
 
     const existingAccount = this.roomAccounts.get(roomId);
@@ -169,6 +230,7 @@ export class Collector {
       ? this.createSession(roomId, cookie)
       : await this.createBrowserSession(roomId, cookie);
     this.sessions.set(roomId, session);
+    this.persistRooms();
     session.start?.();
     this.fireStatusChange(roomId, 'connecting');
     setProgress('listening');
@@ -179,12 +241,14 @@ export class Collector {
       const m = session.meta;
       if (m) {
         this.metas.set(roomId, m);
+        this.persistRooms();
         return;
       }
       fetchRoomMeta(roomId).then((meta) => {
         if (!this.sessions.has(roomId)) return;
         if (meta) {
           this.metas.set(roomId, meta);
+          this.persistRooms();
         } else if (attempt < 5) {
           setTimeout(() => ensureMeta(attempt + 1), 30_000);
         }
@@ -279,6 +343,7 @@ export class Collector {
     this.errors.delete(roomId);
     this.progress.delete(roomId);
     this.roomAccounts.delete(roomId);
+    this.persistRooms();
   }
 
   /** 彻底删除一个房间（含已停止保留的记录），房间从列表消失 */
@@ -295,6 +360,7 @@ export class Collector {
     this.progress.delete(roomId);
     this.roomAccounts.delete(roomId);
     this.lastStatus.delete(roomId);
+    this.persistRooms();
   }
 
   /** 全部已连接房间 + 已停止保留的房间 */

@@ -875,9 +875,9 @@ curl -X POST http://${base}/api/webhooks \\
         const actBtn = r.status === 'live' || r.status === 'connecting'
           ? `<button class="card-btn danger" data-act="stop" data-rid="${rid}">停止</button>`
           : r.status === 'stopped' || r.status === 'closed'
-            ? `<button class="card-btn" data-act="start" data-rid="${rid}">连接</button>`
+            ? `<button class="card-btn" data-act="start" data-rid="${rid}" data-acc="${r.accountId || ''}">连接</button>`
             : r.status === 'error'
-              ? `<button class="card-btn" data-act="retry" data-rid="${rid}">重连</button>`
+              ? `<button class="card-btn" data-act="retry" data-rid="${rid}" data-acc="${r.accountId || ''}">重连</button>`
               : '';
         const accBadge = r.accountId ? `<span class="roompill" title="所属账号">${escapeHtml(r.accountName || r.accountId.slice(0, 8))}</span>` : '';
         item.innerHTML = `<div style="min-width:0;flex:1">
@@ -902,9 +902,10 @@ curl -X POST http://${base}/api/webhooks \\
           if (act === 'stop') {
             fetch(`/api/rooms/${rid}/disconnect`, { method: 'POST' }).then(() => refresh());
           } else if (act === 'start') {
-            connect(rid);
+            // 恢复自本地记录的房间要带回原账号，否则会落到账号选择器里的账号上
+            connect(rid, btn.dataset.acc);
           } else if (act === 'retry') {
-            fetch(`/api/rooms/${rid}/disconnect`, { method: 'POST' }).then(() => connect(rid));
+            fetch(`/api/rooms/${rid}/disconnect`, { method: 'POST' }).then(() => connect(rid, btn.dataset.acc));
           } else if (act === 'remove') {
             if (!confirm(`确定删除房间 ${rid}？删除后需重新输入房号连接。`)) return;
             fetch(`/api/rooms/${rid}`, { method: 'DELETE' }).then(() => refresh());
@@ -914,7 +915,7 @@ curl -X POST http://${base}/api/webhooks \\
     } catch {}
   }
 
-  async function connect(roomId) {
+  async function connect(roomId, preferAccountId) {
     const rid = normalizeRoomId(roomId || $('roomInput').value);
     if (!rid) { alert('请输入有效的直播间房间号（纯数字，或直接粘贴直播间链接）'); return; }
     const btn = $('btnConnect');
@@ -922,8 +923,8 @@ curl -X POST http://${base}/api/webhooks \\
     btn.disabled = true;
     btn.classList.add('btn-loading');
     btn.innerHTML = '<span class="spinner"></span>连接中…';
-    // 选择的账号（可选，不选则用默认账号）
-    const accountId = $('accountSelect')?.value || '';
+    // 账号优先级：房间卡片带回的账号（重启恢复的房间）> 账号选择器 > 默认账号
+    const accountId = preferAccountId || $('accountSelect')?.value || '';
     // 立即弹出进度浮层，与 fetch 并行轮询后端进度（避免等 fetch 返回才弹浮层）
     const progressPromise = connectWithProgress(rid);
     try {
