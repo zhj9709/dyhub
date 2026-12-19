@@ -1,0 +1,1901 @@
+//! DyHub 桌面客户端界面（GPUI Kit）
+//!
+//! 对齐 Web 控制台 `src/ui/dashboard.html` 的视觉：暖白背景、白色卡片、浅蓝主按钮、
+//! 左侧 320px 管理栏 + 右侧事件卡片流。功能：账号 / 房间管理、实时事件流与筛选。
+
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::time::Instant;
+
+use gpui_kit::component::{
+    Sizable as _, Theme,
+    checkbox::Checkbox,
+    input::{Input, InputEvent, InputState},
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::backend::runtime::{AppSnapshot, BackendHandle, UiMessage};
+use crate::backend::types::{
+    now_ms, parse_threshold, AccountStatus, DanmakuEvent, DanmakuEventType, EventFilter, RoomInfo,
+};
+
+// ---- Web 版配色（dashboard.html :root）----
+const BG: u32 = 0xF4F3EE;
+const CARD: u32 = 0xFFFFFF;
+const BORDER: u32 = 0xE4E3DD;
+const TEXT: u32 = 0x1A1B1C;
+const MUTED: u32 = 0x6B7280;
+const ACCENT: u32 = 0xA3D5E8;
+const ACCENT_HOVER: u32 = 0x93CADF;
+const ACCENT_DARK: u32 = 0x4A90B8;
+const BTN_TEXT: u32 = 0x123344;
+const GHOST_BG: u32 = 0xEEEEEE;
+const GHOST_HOVER: u32 = 0xE2E2E2;
+const DANGER_BG: u32 = 0xF5D0CC;
+const DANGER_HOVER: u32 = 0xEFC0BB;
+const DANGER_TEXT: u32 = 0xAA3333;
+const PILL_BG: u32 = 0xECECF2;
+const PILL_FG: u32 = 0x6B6B78;
+const FILTER_BG: u32 = 0xF4F4F2;
+const ACTIVE_BG: u32 = 0xEEF6FB;
+const SUCCESS_TEXT: u32 = 0x2D7A4C;
+const WARN_TEXT: u32 = 0xA8781A;
+
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == "logo.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../../src/ui/logo.png"))));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        let mut list = gpui_kit::assets::Assets.list(path)?;
+        if "logo.png".starts_with(path) {
+            list.push("logo.png".into());
+        }
+        Ok(list)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BtnKind {
+    Primary,
+    Ghost,
+    Danger,
+}
+
+fn kind_color(kind: DanmakuEventType) -> u32 {
+    match kind {
+        DanmakuEventType::Chat => 0x4A90B8,
+        DanmakuEventType::Gift => 0xD9A520,
+        DanmakuEventType::Member => 0x3C9A5F,
+        DanmakuEventType::Follow => 0xE07A3F,
+        DanmakuEventType::Like => 0xD65F8F,
+        DanmakuEventType::Room => 0x7A7A85,
+        DanmakuEventType::RoomStatus => 0x7C6BAD,
+        DanmakuEventType::Unknown => 0x999999,
+    }
+}
+
+fn thousand_sep(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.abs().to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if neg {
+        format!("-{}", out)
+    } else {
+        out
+    }
+}
+
+fn event_what(ev: &DanmakuEvent) -> String {
+    let data = &ev.data;
+    match ev.kind {
+        DanmakuEventType::Chat => {
+            let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            if !content.is_empty() {
+                return content.to_string();
+            }
+            if let Some(parts) = data.get("parts").and_then(|v| v.as_array()) {
+                let mut out = String::new();
+                for part in parts {
+                    match part.get("type").and_then(|v| v.as_str()) {
+                        Some("emote") => {
+                            let name = part
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("[表情]");
+                            out.push_str(&format!("[{}]", name));
+                        }
+                        _ => {
+                            if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+                                out.push_str(t);
+                            }
+                        }
+                    }
+                }
+                out
+            } else {
+                String::new()
+            }
+        }
+        DanmakuEventType::Gift => {
+            let name = data.get("giftName").and_then(|v| v.as_str()).unwrap_or("礼物");
+            let repeat = data.get("repeatCount").and_then(|v| v.as_i64()).unwrap_or(0);
+            let combo = data.get("comboCount").and_then(|v| v.as_i64()).unwrap_or(0);
+            let cnt = repeat.max(combo).max(1);
+            let diamond = ev.diamond_count();
+            let mut text = format!("🎁 送出 {} ×{}", name, cnt);
+            if diamond > 0 {
+                text.push_str(&format!("（{}钻）", diamond));
+            }
+            text
+        }
+        DanmakuEventType::Member => "进入直播间".to_string(),
+        DanmakuEventType::Follow => "关注了主播".to_string(),
+        DanmakuEventType::Like => {
+            let count = data.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
+            format!("点赞 {}", if count > 0 { count } else { 1 })
+        }
+        DanmakuEventType::Room => {
+            let total = data.get("total").and_then(|v| v.as_i64()).unwrap_or(0);
+            format!("在线 {} 人", thousand_sep(total))
+        }
+        DanmakuEventType::RoomStatus => {
+            let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("");
+            let label = match status {
+                "live" => "直播中",
+                "connecting" => "连接中",
+                "closed" => "已关闭",
+                "error" => "连接失败",
+                "stopped" => "已停止",
+                other => other,
+            };
+            let msg = data
+                .get("message")
+                .and_then(|v| v.as_str())
+                .filter(|m| !m.is_empty());
+            match msg {
+                Some(msg) => format!("房间状态: {}（{}）", label, msg),
+                None => format!("房间状态: {}", label),
+            }
+        }
+        DanmakuEventType::Unknown => data
+            .get("method")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未知消息")
+            .to_string(),
+    }
+}
+
+fn format_expiry(ms: i64) -> (String, bool) {
+    let txt = chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y/%m/%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "--".to_string());
+    let now = now_ms();
+    if ms < now {
+        (format!("⏰ {} 已过期", txt), true)
+    } else {
+        let diff = ms - now;
+        let days = diff / 86_400_000;
+        let hrs = (diff % 86_400_000) / 3_600_000;
+        let remain = if days > 0 {
+            format!("{} 天 {} 小时", days, hrs)
+        } else {
+            format!("{} 小时", hrs)
+        };
+        (format!("⏰ {}（还剩 {}）", txt, remain), false)
+    }
+}
+
+pub struct DyHubApp {
+    backend: BackendHandle,
+    snapshot: Option<AppSnapshot>,
+    events: VecDeque<DanmakuEvent>,
+    room_filter: Option<String>,
+    type_checked: [bool; 8],
+    include_hidden: bool,
+
+    room_input: Entity<InputState>,
+    account_name_input: Entity<InputState>,
+    cookie_input: Entity<InputState>,
+    min_pay_input: Entity<InputState>,
+    min_fans_input: Entity<InputState>,
+    min_diamond_input: Entity<InputState>,
+
+    creating_account: bool,
+    cookie_target: Option<String>,
+    connect_account_id: Option<String>,
+    account_picker_open: bool,
+    room_picker_open: bool,
+    login_account_id: Option<String>,
+    login_seen_non_idle: bool,
+    toast: Option<(String, String)>,
+
+    feed_scroll: ScrollHandle,
+    sidebar_scroll: ScrollHandle,
+    last_published: u64,
+    last_rate_at: Instant,
+    event_rate: f64,
+    _subscriptions: Vec<Subscription>,
+    _ui_task: Task<()>,
+}
+
+impl DyHubApp {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        backend: BackendHandle,
+        rx_ui: async_channel::Receiver<UiMessage>,
+    ) -> Self {
+        let room_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("房间号，如 708764876300")
+        });
+        let account_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("账号名称（如：小号A、备用号）"));
+        let cookie_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("粘贴 Cookie（含 sessionid_ss 的整行）")
+        });
+        let min_pay_input = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+        let min_fans_input = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+        let min_diamond_input = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe_in(
+            &room_input,
+            window,
+            |this, state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let raw = state.read(cx).value().to_string();
+                    this.submit_connect(raw, window, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &account_name_input,
+            window,
+            |this, state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let name = state.read(cx).value().to_string();
+                    if !name.trim().is_empty() {
+                        this.backend.create_account(name);
+                        this.creating_account = false;
+                        this.account_name_input
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &cookie_input,
+            window,
+            |this, state, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let cookie = state.read(cx).value().to_string();
+                    this.submit_cookie(cookie, window, cx);
+                }
+            },
+        ));
+
+        let ui_task = cx.spawn(async move |this, cx| {
+            while let Ok(msg) = rx_ui.recv().await {
+                let _ = this.update(cx, |app, _cx| app.apply_message(msg));
+                while let Ok(more) = rx_ui.try_recv() {
+                    let _ = this.update(cx, |app, _cx| app.apply_message(more));
+                }
+                let _ = this.update(cx, |_app, cx| cx.notify());
+            }
+        });
+
+        Self {
+            backend,
+            snapshot: None,
+            events: VecDeque::new(),
+            room_filter: None,
+            type_checked: [true, true, true, true, false, false, false, false],
+            include_hidden: true,
+            room_input,
+            account_name_input,
+            cookie_input,
+            min_pay_input,
+            min_fans_input,
+            min_diamond_input,
+            creating_account: false,
+            cookie_target: None,
+            connect_account_id: None,
+            account_picker_open: false,
+            room_picker_open: false,
+            login_account_id: None,
+            login_seen_non_idle: false,
+            toast: None,
+            feed_scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
+            last_published: 0,
+            last_rate_at: Instant::now(),
+            event_rate: 0.0,
+            _subscriptions: subscriptions,
+            _ui_task: ui_task,
+        }
+    }
+
+    fn submit_connect(&mut self, raw: String, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = raw.trim().to_string();
+        if raw.is_empty() {
+            self.toast = Some(("error".into(), "请输入房间号或直播间链接".into()));
+            cx.notify();
+            return;
+        }
+        self.backend
+            .connect_room(raw, self.connect_account_id.clone());
+        self.room_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn submit_cookie(&mut self, cookie: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.cookie_target.clone() else {
+            return;
+        };
+        if cookie.trim().is_empty() {
+            self.toast = Some(("error".into(), "Cookie 不能为空".into()));
+            cx.notify();
+            return;
+        }
+        self.backend.import_cookie(target, cookie);
+        self.cookie_target = None;
+        self.cookie_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn apply_message(&mut self, msg: UiMessage) {
+        match msg {
+            UiMessage::Snapshot(snap) => {
+                let now = Instant::now();
+                let total = snap.server.total_published;
+                let dt = now.duration_since(self.last_rate_at).as_secs_f64();
+                if dt >= 0.2 {
+                    let delta = total.saturating_sub(self.last_published) as f64;
+                    let inst = delta / dt * 60.0;
+                    self.event_rate = if self.event_rate == 0.0 && inst == 0.0 {
+                        0.0
+                    } else {
+                        self.event_rate * 0.7 + inst * 0.3
+                    };
+                    if self.event_rate < 0.05 {
+                        self.event_rate = 0.0;
+                    }
+                    self.last_published = total;
+                    self.last_rate_at = now;
+                }
+                if snap.login.status == "idle" {
+                    if self.login_seen_non_idle {
+                        self.login_account_id = None;
+                        self.login_seen_non_idle = false;
+                    }
+                } else {
+                    self.login_seen_non_idle = true;
+                }
+                if let Some(id) = &self.connect_account_id {
+                    if !snap.accounts.iter().any(|a| &a.id == id) {
+                        self.connect_account_id = None;
+                    }
+                }
+                if let Some(rid) = &self.room_filter {
+                    if !snap.rooms.iter().any(|r| &r.room_id == rid) {
+                        self.room_filter = None;
+                    }
+                }
+                if let Some(id) = &self.cookie_target {
+                    if !snap.accounts.iter().any(|a| &a.id == id) {
+                        self.cookie_target = None;
+                    }
+                }
+                self.snapshot = Some(snap);
+            }
+            UiMessage::Event(ev) => {
+                self.events.push_back(ev);
+                while self.events.len() > 800 {
+                    self.events.pop_front();
+                }
+                self.feed_scroll.scroll_to_bottom();
+            }
+            UiMessage::Toast { kind, text } => {
+                self.toast = Some((kind, text));
+            }
+        }
+    }
+
+    fn ui_filter(&self, cx: &App) -> EventFilter {
+        let parse_input = |input: &Entity<InputState>| -> Option<u64> {
+            let value = input.read(cx).value();
+            parse_threshold(Some(value.as_ref()))
+        };
+        let selected_types: Vec<DanmakuEventType> = DanmakuEventType::ALL
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.type_checked[*i])
+            .map(|(_, t)| *t)
+            .collect();
+        EventFilter {
+            room_id: self.room_filter.clone(),
+            types: Some(selected_types),
+            min_pay_level: parse_input(&self.min_pay_input),
+            min_fans_level: parse_input(&self.min_fans_input),
+            min_gift_diamond: parse_input(&self.min_diamond_input),
+            exclude_hidden_level: !self.include_hidden,
+        }
+    }
+
+    // ------------------------------------------------------------ 可复用样式组件
+
+    fn section_title(&self, title: &str) -> AnyElement {
+        div()
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(MUTED))
+            .child(title.to_string())
+            .into_any_element()
+    }
+
+    fn card_btn(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        kind: BtnKind,
+    ) -> Stateful<Div> {
+        let label: SharedString = label.into();
+        let (bg, hover, fg) = match kind {
+            BtnKind::Primary => (ACCENT, ACCENT_HOVER, BTN_TEXT),
+            BtnKind::Ghost => (GHOST_BG, GHOST_HOVER, TEXT),
+            BtnKind::Danger => (DANGER_BG, DANGER_HOVER, DANGER_TEXT),
+        };
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(6.))
+            .bg(rgb(bg))
+            .hover(move |style| style.bg(rgb(hover)))
+            .text_color(rgb(fg))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(label)
+    }
+
+    fn main_btn(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        let label: SharedString = label.into();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .px(px(14.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(ACCENT))
+            .hover(|style| style.bg(rgb(ACCENT_HOVER)))
+            .text_color(rgb(BTN_TEXT))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(label)
+    }
+
+    fn ghost_box_btn(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        let label: SharedString = label.into();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(8.))
+            .bg(rgb(GHOST_BG))
+            .hover(|style| style.bg(rgb(GHOST_HOVER)))
+            .text_color(rgb(TEXT))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(label)
+    }
+
+    fn roompill(&self, text: impl Into<SharedString>) -> Div {
+        let text: SharedString = text.into();
+        div()
+            .flex_shrink_0()
+            .px(px(6.))
+            .py(px(1.))
+            .rounded(px(10.))
+            .bg(rgb(PILL_BG))
+            .text_color(rgb(PILL_FG))
+            .text_size(px(10.))
+            .font_family("Consolas")
+            .child(text)
+    }
+
+    fn small_chip(
+        &self,
+        text: impl Into<SharedString>,
+        bg: u32,
+        fg: u32,
+        border: Option<u32>,
+    ) -> AnyElement {
+        let text: SharedString = text.into();
+        div()
+            .flex_shrink_0()
+            .px(px(5.))
+            .py(px(2.))
+            .rounded(px(4.))
+            .bg(rgb(bg))
+            .when_some(border, |el, color| el.border_1().border_color(rgb(color)))
+            .text_color(rgb(fg))
+            .text_size(px(10.))
+            .font_weight(FontWeight::BOLD)
+            .child(text)
+            .into_any_element()
+    }
+
+    fn avatar_circle(&self, initial: char, size: f32) -> Div {
+        div()
+            .flex_shrink_0()
+            .w(px(size))
+            .h(px(size))
+            .rounded(px(size / 2.))
+            .bg(rgb(ACCENT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(rgb(0xFFFFFF))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(size * 0.375))
+            .child(initial.to_string())
+    }
+
+    fn status_pill(&self, text: &str, bg: u32, fg: u32) -> AnyElement {
+        div()
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(20.))
+            .bg(rgb(bg))
+            .text_color(rgb(fg))
+            .text_size(px(11.))
+            .child(text.to_string())
+            .into_any_element()
+    }
+
+    fn trash_btn(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        let _ = self;
+        let label: SharedString = label.into();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(6.))
+            .bg(rgb(DANGER_BG))
+            .hover(|style| style.bg(rgb(DANGER_HOVER)))
+            .text_color(rgb(DANGER_TEXT))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(label)
+    }
+
+    // ------------------------------------------------------------ 顶栏
+
+    fn render_header(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let snap = self.snapshot.as_ref();
+        let (dot_color, status_text, url) = match snap {
+            Some(s) => {
+                let (color, text) = match s.server.status.as_str() {
+                    "running" => (0x52C41A, "服务运行中"),
+                    "error" => (0xEA6668, "服务启动失败"),
+                    _ => (0xF0A020, "服务启动中"),
+                };
+                (color, text, s.server.url.clone())
+            }
+            None => (0xF0A020, "等待后端…", "—".to_string()),
+        };
+        let stats: Vec<(&str, String)> = match snap {
+            Some(s) => vec![
+                ("WS 客户端", s.server.ws_clients.to_string()),
+                ("累计事件", s.server.total_published.to_string()),
+                ("事件/分", format!("{:.0}", self.event_rate)),
+                ("房间", s.rooms.len().to_string()),
+            ],
+            None => vec![],
+        };
+        let stats_row = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .flex_wrap()
+            .children(stats.into_iter().map(|(label, value)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(label))
+                    .child(div().text_size(px(14.)).text_color(rgb(TEXT)).child(value))
+            }));
+        let title = div()
+            .flex()
+            .items_center()
+            .text_size(px(18.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(div().text_color(rgb(TEXT)).child("抖音 "))
+            .child(div().text_color(rgb(ACCENT_DARK)).child("弹幕中台"));
+        let left = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(img(SharedString::from("logo.png")).w(px(120.)).h(px(30.)))
+            .child(title)
+            .child(stats_row);
+        let right = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(div().w(px(10.)).h(px(10.)).rounded(px(5.)).bg(rgb(dot_color)))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .child(format!("{} · {}", status_text, url)),
+            );
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .flex_wrap()
+            .px(px(20.))
+            .py(px(12.))
+            .bg(rgb(CARD))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(left)
+            .child(right)
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------ 左侧栏
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut children: Vec<AnyElement> = Vec::new();
+        if let Some(snap) = &self.snapshot {
+            if snap.server.status == "error" {
+                let msg = snap.server.error.clone().unwrap_or_default();
+                children.push(
+                    div()
+                        .p_2()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(0xF3DADA))
+                        .bg(rgb(0xFDF0F0))
+                        .text_color(rgb(DANGER_TEXT))
+                        .text_size(px(12.))
+                        .child(format!(
+                            "管理 API 端口 {} 启动失败：{}（界面仍可使用）",
+                            snap.server.port, msg
+                        ))
+                        .into_any_element(),
+                );
+            }
+        }
+        children.push(self.render_accounts(cx));
+        children.push(
+            div()
+                .h(px(1.))
+                .w_full()
+                .flex_shrink_0()
+                .bg(rgb(BORDER))
+                .into_any_element(),
+        );
+        children.push(self.render_connect_section(cx));
+        children.push(self.render_rooms(cx));
+        children.push(self.render_filters(cx));
+        children.push(self.render_view_rooms(cx));
+        div()
+            .id("sidebar")
+            .w(px(320.))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .p_4()
+            .bg(rgb(CARD))
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
+            .children(children)
+            .into_any_element()
+    }
+
+    fn render_accounts(&self, cx: &mut Context<Self>) -> AnyElement {
+        let accounts: Vec<AccountStatus> = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.accounts.clone())
+            .unwrap_or_default();
+        let login = self.snapshot.as_ref().map(|s| s.login.clone());
+
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(self.section_title("账号管理"))
+                    .child(
+                        self.card_btn("account-new", "+ 新建", BtnKind::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.creating_account = !this.creating_account;
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        if self.creating_account {
+            let ok_btn = self
+                .card_btn("account-create-ok", "创建", BtnKind::Primary)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let name = this.account_name_input.read(cx).value().to_string();
+                    if name.trim().is_empty() {
+                        this.toast = Some(("error".into(), "账号名称不能为空".into()));
+                    } else {
+                        this.backend.create_account(name);
+                        this.creating_account = false;
+                        this.account_name_input
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    cx.notify();
+                }));
+            let cancel_btn = self
+                .card_btn("account-create-cancel", "取消", BtnKind::Ghost)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.creating_account = false;
+                    this.account_name_input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    cx.notify();
+                }));
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.account_name_input).w_full()))
+                    .child(ok_btn)
+                    .child(cancel_btn),
+            );
+        }
+
+        let mut list = div().flex().flex_col().gap_2().w_full();
+        if accounts.is_empty() {
+            list = list.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .py_3()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child("暂无账号，点击「新建」创建"),
+            );
+        }
+        for acc in &accounts {
+            let login_active_here = login
+                .as_ref()
+                .map(|l| l.status == "opening" || l.status == "waiting")
+                .unwrap_or(false)
+                && self.login_account_id.as_deref() == Some(acc.id.as_str());
+
+            let dot_color = if acc.has_login {
+                SUCCESS_TEXT
+            } else if acc.has_cookie {
+                WARN_TEXT
+            } else {
+                0xCCCCCC
+            };
+            let mut name_row = div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(div().w(px(7.)).h(px(7.)).rounded(px(4.)).bg(rgb(dot_color)))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child(acc.name.clone()),
+                );
+            if acc.name == "默认" {
+                name_row = name_row.child(self.roompill("默认"));
+            }
+            let mut foot = div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .flex_wrap()
+                .text_size(px(11.))
+                .text_color(rgb(MUTED))
+                .child(if acc.has_login {
+                    "已登录"
+                } else if acc.has_cookie {
+                    "游客 cookie"
+                } else {
+                    "无 cookie"
+                });
+            if acc.has_cookie {
+                if let Some(ms) = acc.cookie_expires_at {
+                    let (txt, expired) = format_expiry(ms);
+                    foot = foot.child(
+                        div()
+                            .text_color(rgb(if expired { DANGER_TEXT } else { MUTED }))
+                            .child(txt),
+                    );
+                } else {
+                    foot = foot.child(div().text_color(rgb(MUTED)).child("过期时间未知"));
+                }
+            }
+            let left = div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(name_row)
+                .child(foot);
+
+            let mut actions = div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .flex_wrap()
+                .justify_end();
+
+            if !acc.has_login && !login_active_here {
+                let acc_id = acc.id.clone();
+                actions = actions.child(
+                    self.card_btn(format!("acc-login-{}", acc.id), "登录", BtnKind::Primary)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.login_account_id = Some(acc_id.clone());
+                            this.login_seen_non_idle = true;
+                            this.backend.start_login(acc_id.clone());
+                            cx.notify();
+                        })),
+                );
+            }
+            let acc_id_import = acc.id.clone();
+            actions = actions.child(
+                self.card_btn(format!("acc-import-{}", acc.id), "导入 Cookie", BtnKind::Ghost)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.cookie_target = Some(acc_id_import.clone());
+                        cx.notify();
+                    })),
+            );
+            if acc.has_cookie {
+                let acc_id_clear = acc.id.clone();
+                actions = actions.child(
+                    self.card_btn(format!("acc-clear-{}", acc.id), "清除", BtnKind::Ghost)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.backend.clear_cookie(acc_id_clear.clone());
+                            cx.notify();
+                        })),
+                );
+            }
+            let acc_id_del = acc.id.clone();
+            actions = actions.child(
+                self.card_btn(format!("acc-del-{}", acc.id), "×", BtnKind::Danger)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.backend.delete_account(acc_id_del.clone());
+                        if this.connect_account_id.as_deref() == Some(acc_id_del.as_str()) {
+                            this.connect_account_id = None;
+                        }
+                        if this.cookie_target.as_deref() == Some(acc_id_del.as_str()) {
+                            this.cookie_target = None;
+                        }
+                        cx.notify();
+                    })),
+            );
+
+            list = list.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded(px(10.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .child(left)
+                    .child(actions),
+            );
+        }
+        section = section.child(list);
+
+        // 导入 Cookie 内联输入
+        if let Some(target) = &self.cookie_target {
+            let target_name = accounts
+                .iter()
+                .find(|a| &a.id == target)
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
+            let ok_btn = self
+                .card_btn("cookie-import-ok", "确认", BtnKind::Primary)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let cookie = this.cookie_input.read(cx).value().to_string();
+                    this.submit_cookie(cookie, window, cx);
+                }));
+            let cancel_btn = self
+                .card_btn("cookie-import-cancel", "取消", BtnKind::Ghost)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.cookie_target = None;
+                    this.cookie_input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    cx.notify();
+                }));
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded(px(8.))
+                    .bg(rgb(0xFAFAF8))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child(format!("导入 Cookie 到「{}」", target_name)),
+                    )
+                    .child(Input::new(&self.cookie_input).w_full())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(ok_btn)
+                            .child(cancel_btn),
+                    ),
+            );
+        }
+
+        // 网页登录状态框（样式对齐 Web #loginBox）
+        if let Some(login) = &login {
+            if login.status != "idle" {
+                if let Some(message) = login.message.as_ref().filter(|m| !m.is_empty()) {
+                    let active = login.status == "opening" || login.status == "waiting";
+                    let color = match login.status.as_str() {
+                        "error" | "expired" => DANGER_TEXT,
+                        "success" => SUCCESS_TEXT,
+                        _ => TEXT,
+                    };
+                    let cancel_btn = self.ghost_box_btn(
+                        "login-cancel",
+                        if active { "取消" } else { "关闭" },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.backend.cancel_login();
+                        this.login_account_id = None;
+                        this.login_seen_non_idle = false;
+                        cx.notify();
+                    }));
+                    section = section.child(
+                        div()
+                            .mt(px(2.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px(px(10.))
+                            .py(px(8.))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .rounded(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .text_color(rgb(color))
+                                    .child(message.clone()),
+                            )
+                            .child(cancel_btn),
+                    );
+                }
+            }
+        }
+
+        section.into_any_element()
+    }
+
+    fn render_connect_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let accounts: Vec<AccountStatus> = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.accounts.clone())
+            .unwrap_or_default();
+        let selected_label = match &self.connect_account_id {
+            Some(id) => accounts
+                .iter()
+                .find(|a| &a.id == id)
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "默认账号".to_string()),
+            None => "默认账号".to_string(),
+        };
+        let trigger = div()
+            .id("account-select")
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .cursor_pointer()
+            .px(px(8.))
+            .py(px(6.))
+            .border_1()
+            .border_color(rgb(if self.account_picker_open {
+                ACCENT_DARK
+            } else {
+                BORDER
+            }))
+            .rounded(px(8.))
+            .bg(rgb(CARD))
+            .text_size(px(12.))
+            .text_color(rgb(TEXT))
+            .child(selected_label)
+            .child(div().text_size(px(10.)).text_color(rgb(MUTED)).child("▾"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.account_picker_open = !this.account_picker_open;
+                this.room_picker_open = false;
+                cx.notify();
+            }));
+
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.section_title("连接直播间"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.room_input).w_full()))
+                    .child(self.main_btn("room-connect", "连接").on_click(
+                        cx.listener(|this, _, window, cx| {
+                            let raw = this.room_input.read(cx).value().to_string();
+                            this.submit_connect(raw, window, cx);
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child("账号"))
+                    .child(trigger),
+            );
+
+        if self.account_picker_open {
+            let mut options: Vec<AnyElement> = Vec::new();
+            let is_default = self.connect_account_id.is_none();
+            options.push(
+                div()
+                    .id("account-opt-default")
+                    .px(px(8.))
+                    .py(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(rgb(if is_default { ACCENT_DARK } else { TEXT }))
+                    .hover(|s| s.bg(rgb(FILTER_BG)))
+                    .child("默认账号")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.connect_account_id = None;
+                        this.account_picker_open = false;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            for acc in accounts.iter().filter(|a| a.name != "默认") {
+                let selected = self.connect_account_id.as_deref() == Some(acc.id.as_str());
+                let label = if acc.has_login {
+                    acc.name.clone()
+                } else {
+                    format!("{}（未登录）", acc.name)
+                };
+                let acc_id = acc.id.clone();
+                options.push(
+                    div()
+                        .id(format!("account-opt-{}", acc.id))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(rgb(if selected { ACCENT_DARK } else { TEXT }))
+                        .hover(|s| s.bg(rgb(FILTER_BG)))
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.connect_account_id = Some(acc_id.clone());
+                            this.account_picker_open = false;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded(px(8.))
+                    .bg(rgb(CARD))
+                    .overflow_hidden()
+                    .children(options),
+            );
+        }
+
+        section
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(MUTED))
+                    .child("多账号不能同时订阅同一直播间"),
+            )
+            .into_any_element()
+    }
+
+    fn render_rooms(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rooms: Vec<RoomInfo> = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.rooms.clone())
+            .unwrap_or_default();
+        let accounts: Vec<AccountStatus> = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.accounts.clone())
+            .unwrap_or_default();
+
+        let mut list = div().flex().flex_col().gap_2().w_full();
+        for room in &rooms {
+            let (st_text, st_bg, st_fg): (String, u32, u32) = match room.status.as_str() {
+                "live" => ("直播中".to_string(), 0xD9F0E3, SUCCESS_TEXT),
+                "connecting" => ("连接中".to_string(), 0xFDF0D5, WARN_TEXT),
+                "stopped" => ("已停止".to_string(), 0xE8E8EE, 0x6B6B78),
+                "closed" => ("已关闭".to_string(), 0xF3DADA, DANGER_TEXT),
+                "error" => ("连接失败".to_string(), 0xF3DADA, DANGER_TEXT),
+                other => (other.to_string(), 0xE8E8EE, 0x6B6B78),
+            };
+            let nick = room
+                .meta
+                .as_ref()
+                .map(|m| m.nickname.trim())
+                .filter(|n| !n.is_empty())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "未知主播".to_string());
+            let initial = nick.chars().next().unwrap_or('?');
+            let meta_title = room
+                .meta
+                .as_ref()
+                .map(|m| m.title.trim())
+                .filter(|t| !t.is_empty())
+                .map(|t| t.to_string());
+            let account_badge = room.account_id.as_ref().map(|id| {
+                accounts
+                    .iter()
+                    .find(|a| &a.id == id)
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| id.chars().take(8).collect())
+            });
+
+            let mut name_line = div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT))
+                        .child(nick),
+                );
+            if let Some(badge) = account_badge {
+                name_line = name_line.child(self.roompill(badge));
+            }
+            let info_col = div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(self.avatar_circle(initial, 32.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .flex()
+                                .flex_col()
+                                .child(name_line)
+                                .when_some(meta_title, |el, title| {
+                                    el.child(
+                                        div()
+                                            .mt(px(1.))
+                                            .text_size(px(11.))
+                                            .text_color(rgb(MUTED))
+                                            .child(title),
+                                    )
+                                }),
+                        ),
+                );
+            let foot = div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .mt(px(2.))
+                .text_size(px(11.))
+                .text_color(rgb(MUTED))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(PILL_FG))
+                        .font_family("Consolas")
+                        .child(room.room_id.clone()),
+                )
+                .child("·")
+                .child(format!(
+                    "{} 条消息",
+                    thousand_sep(room.stats.msg_count as i64)
+                ));
+            let left = div()
+                .flex_1()
+                .min_w(px(0.))
+                .flex()
+                .flex_col()
+                .child(info_col)
+                .child(foot);
+
+            let mut right_btns = div().flex().items_center().gap(px(4.));
+            let is_running = room.status == "connecting" || room.status == "live";
+            if is_running {
+                let rid = room.room_id.clone();
+                right_btns = right_btns.child(
+                    self.card_btn(format!("room-stop-{}", room.room_id), "停止", BtnKind::Danger)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.backend.disconnect_room(rid.clone());
+                            cx.notify();
+                        })),
+                );
+            } else if room.status == "stopped" || room.status == "closed" {
+                let rid = room.room_id.clone();
+                let acc = room
+                    .account_id
+                    .clone()
+                    .or_else(|| self.connect_account_id.clone());
+                right_btns = right_btns.child(
+                    self.card_btn(format!("room-start-{}", room.room_id), "连接", BtnKind::Primary)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.backend.connect_room(rid.clone(), acc.clone());
+                            cx.notify();
+                        })),
+                );
+            } else if room.status == "error" {
+                let rid = room.room_id.clone();
+                let acc = room
+                    .account_id
+                    .clone()
+                    .or_else(|| self.connect_account_id.clone());
+                right_btns = right_btns.child(
+                    self.card_btn(format!("room-retry-{}", room.room_id), "重连", BtnKind::Primary)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.backend.connect_room(rid.clone(), acc.clone());
+                            cx.notify();
+                        })),
+                );
+            }
+            let rid_del = room.room_id.clone();
+            right_btns = right_btns.child(
+                self.card_btn(format!("room-del-{}", room.room_id), "删除", BtnKind::Danger)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.backend.remove_room(rid_del.clone());
+                        if this.room_filter.as_deref() == Some(rid_del.as_str()) {
+                            this.room_filter = None;
+                        }
+                        cx.notify();
+                    })),
+            );
+
+            let right = div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .child(self.status_pill(&st_text, st_bg, st_fg))
+                .child(right_btns);
+            let is_viewing = self.room_filter.as_deref() == Some(room.room_id.as_str());
+            let rid_click = room.room_id.clone();
+            list = list.child(
+                div()
+                    .id(format!("room-item-{}", room.room_id))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .border_1()
+                    .border_color(rgb(if is_viewing { ACCENT_DARK } else { BORDER }))
+                    .rounded(px(10.))
+                    .bg(rgb(if is_viewing { ACTIVE_BG } else { CARD }))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(ACCENT_DARK)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.room_filter = Some(rid_click.clone());
+                        this.room_picker_open = false;
+                        this.account_picker_open = false;
+                        cx.notify();
+                    }))
+                    .child(left)
+                    .child(right),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.section_title("已连接房间"))
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_filters(&self, cx: &mut Context<Self>) -> AnyElement {
+        let type_boxes = DanmakuEventType::ALL
+            .iter()
+            .enumerate()
+            .map(|(idx, kind)| {
+                Checkbox::new(kind.as_str())
+                    .label(kind.label())
+                    .checked(self.type_checked[idx])
+                    .small()
+                    .bg(rgb(FILTER_BG))
+                    .rounded(px(20.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .text_color(rgb(TEXT))
+                    .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                        this.type_checked[idx] = *checked;
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+
+        let mut lv_row = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.));
+        let pills: [(&str, &Entity<InputState>, &str); 3] = [
+            ("财富 ≥", &self.min_pay_input, ""),
+            ("粉丝团 ≥", &self.min_fans_input, ""),
+            ("礼物 ≥", &self.min_diamond_input, "钻"),
+        ];
+        for (label, input, suffix) in pills {
+            let mut pill = div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .bg(rgb(FILTER_BG))
+                .rounded(px(20.))
+                .px(px(10.))
+                .py(px(3.))
+                .text_size(px(12.))
+                .text_color(rgb(TEXT))
+                .child(label.to_string())
+                .child(
+                    Input::new(input)
+                        .appearance(false)
+                        .cleanable(false)
+                        .small()
+                        .w(px(44.)),
+                );
+            if !suffix.is_empty() {
+                pill = pill.child(format!(" {}", suffix));
+            }
+            lv_row = lv_row.child(pill);
+        }
+        lv_row = lv_row.child(
+            Checkbox::new("include-hidden")
+                .label("含等级隐藏")
+                .checked(self.include_hidden)
+                .xsmall()
+                .bg(rgb(FILTER_BG))
+                .rounded(px(20.))
+                .px(px(8.))
+                .py(px(2.))
+                .text_color(rgb(TEXT))
+                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                    this.include_hidden = *checked;
+                    cx.notify();
+                })),
+        );
+        lv_row = lv_row.child(
+            div()
+                .text_size(px(10.))
+                .text_color(rgb(MUTED))
+                .child("0 = 不过滤"),
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.section_title("事件筛选"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(type_boxes),
+            )
+            .child(lv_row)
+            .into_any_element()
+    }
+
+    fn render_view_rooms(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rooms: Vec<RoomInfo> = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.rooms.clone())
+            .unwrap_or_default();
+        let label = self
+            .room_filter
+            .clone()
+            .unwrap_or_else(|| "全部房间（混流）".to_string());
+        let trigger = div()
+            .id("room-view-select")
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .cursor_pointer()
+            .px(px(8.))
+            .py(px(6.))
+            .border_1()
+            .border_color(rgb(if self.room_picker_open {
+                ACCENT_DARK
+            } else {
+                BORDER
+            }))
+            .rounded(px(8.))
+            .bg(rgb(CARD))
+            .text_size(px(12.))
+            .text_color(rgb(TEXT))
+            .child(label)
+            .child(div().text_size(px(10.)).text_color(rgb(MUTED)).child("▾"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.room_picker_open = !this.room_picker_open;
+                this.account_picker_open = false;
+                cx.notify();
+            }));
+
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.section_title("查看房间"))
+            .child(trigger);
+        if self.room_picker_open {
+            let mut options: Vec<AnyElement> = Vec::new();
+            let all_selected = self.room_filter.is_none();
+            options.push(
+                div()
+                    .id("room-opt-all")
+                    .px(px(8.))
+                    .py(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(rgb(if all_selected { ACCENT_DARK } else { TEXT }))
+                    .hover(|s| s.bg(rgb(FILTER_BG)))
+                    .child("全部房间（混流）")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.room_filter = None;
+                        this.room_picker_open = false;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            for room in &rooms {
+                let selected = self.room_filter.as_deref() == Some(room.room_id.as_str());
+                let rid = room.room_id.clone();
+                options.push(
+                    div()
+                        .id(format!("room-opt-{}", room.room_id))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(rgb(if selected { ACCENT_DARK } else { TEXT }))
+                        .hover(|s| s.bg(rgb(FILTER_BG)))
+                        .child(room.room_id.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.room_filter = Some(rid.clone());
+                            this.room_picker_open = false;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded(px(8.))
+                    .bg(rgb(CARD))
+                    .overflow_hidden()
+                    .children(options),
+            );
+        }
+        section
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(MUTED))
+                    .child("点击房间卡片也可切换查看"),
+            )
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------ 右侧事件流
+
+    fn render_event_row(&self, ev: &DanmakuEvent, _cx: &mut Context<Self>) -> AnyElement {
+        let tag = div()
+            .flex_shrink_0()
+            .px(px(8.))
+            .py(px(2.))
+            .rounded(px(20.))
+            .bg(rgb(kind_color(ev.kind)))
+            .text_color(rgb(0xFFFFFF))
+            .text_size(px(11.))
+            .child(ev.kind.label());
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded(px(10.))
+            .px(px(12.))
+            .py(px(8.))
+            .text_size(px(13.))
+            .child(tag)
+            .child(self.roompill(ev.room_id.clone()));
+
+        if let Some(user) = &ev.user {
+            let nick = if !user.nickname.is_empty() {
+                user.nickname.clone()
+            } else {
+                user.id.clone()
+            };
+            let initial = nick.chars().next().unwrap_or('?');
+            row = row
+                .child(self.avatar_circle(initial, 26.))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(px(160.))
+                        .overflow_hidden()
+                        .text_color(rgb(ACCENT_DARK))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.))
+                        .child(nick),
+                );
+            let pay = user.pay_level.unwrap_or(0);
+            if pay > 0 {
+                row = row.child(self.small_chip(
+                    format!("Lv{}", pay),
+                    0xFFF3CC,
+                    0x8A5A00,
+                    Some(0xF0D089),
+                ));
+            } else {
+                row = row.child(self.small_chip(
+                    "Lv?",
+                    0xF2F2F0,
+                    0x8A8A90,
+                    Some(0xE0E0DC),
+                ));
+            }
+            if let Some(fans) = &user.fans_club {
+                if fans.level > 0 {
+                    row = row.child(self.small_chip(
+                        format!("团{}", fans.level),
+                        0xFFE9DB,
+                        0x9C4F16,
+                        Some(0xF2CBAF),
+                    ));
+                }
+            }
+        }
+
+        let time = chrono::DateTime::from_timestamp_millis(if ev.received_at > 0 {
+            ev.received_at
+        } else {
+            ev.ts
+        })
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "--:--:--".to_string());
+
+        row.child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_color(rgb(TEXT))
+                .child(event_what(ev)),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(rgb(MUTED))
+                .text_size(px(11.))
+                .child(time),
+        )
+        .into_any_element()
+    }
+
+    fn render_feed(&self, cx: &mut Context<Self>) -> AnyElement {
+        let filter = self.ui_filter(cx);
+        let any_type = filter
+            .types
+            .as_ref()
+            .map(|t| !t.is_empty())
+            .unwrap_or(true);
+        let visible: Vec<&DanmakuEvent> = self
+            .events
+            .iter()
+            .filter(|ev| any_type && filter.matches(ev))
+            .collect();
+        let rows: Vec<AnyElement> = visible
+            .into_iter()
+            .map(|ev| self.render_event_row(ev, cx))
+            .collect();
+        let content = if rows.is_empty() {
+            vec![
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .p(px(40.))
+                    .text_size(px(13.))
+                    .text_color(rgb(MUTED))
+                    .child("暂无事件。连接直播间后，实时弹幕将显示在这里。")
+                    .into_any_element(),
+            ]
+        } else {
+            rows
+        };
+        div()
+            .flex_1()
+            .h_full()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(BG))
+            .child(
+                div()
+                    .id("feed")
+                    .flex_1()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.feed_scroll)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .children(content),
+            )
+            .into_any_element()
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let kernel_label = match self.snapshot.as_ref().map(|s| s.kernel.as_str()) {
+            Some("lightweight") => "纯代码直连 wss + X-Bogus 签名",
+            _ => "真实浏览器 + CDP 帧截获",
+        };
+        let left = if let Some((kind, text)) = &self.toast {
+            let color = match kind.as_str() {
+                "error" => DANGER_TEXT,
+                "success" => SUCCESS_TEXT,
+                _ => TEXT,
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(12.))
+                .text_color(rgb(color))
+                .child(text.clone())
+                .child(
+                    div()
+                        .id("toast-close")
+                        .cursor_pointer()
+                        .px(px(4.))
+                        .text_color(rgb(MUTED))
+                        .child("×")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toast = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .child(format!("DyHub v0.1 · 采集内核：{}", kernel_label))
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .flex_wrap()
+            .px(px(20.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(CARD))
+            .child(left)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child("消费端接入：WS /ws · SSE /api/events · Webhook /api/webhooks"),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for DyHubApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .child(self.render_header(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_hidden()
+                    .child(self.render_sidebar(cx))
+                    .child(self.render_feed(cx)),
+            )
+            .child(self.render_footer(cx))
+    }
+}
+
+pub fn run() -> anyhow::Result<()> {
+    let (tx, rx) = async_channel::unbounded::<UiMessage>();
+    let backend = BackendHandle::start(tx)?;
+    let rx_ui = rx.clone();
+    gpui_kit::application()
+        .with_assets(AppAssets)
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            let _ = Theme::update(cx, |theme| {
+                theme.font_family = "Microsoft YaHei".into();
+                theme.mono_font_family = "Consolas".into();
+                theme.radius = px(8.);
+                theme.colors.primary = rgb(0x4A90B8).into();
+                theme.colors.primary_hover = rgb(0x3F7EA3).into();
+                theme.colors.primary_active = rgb(0x356E90).into();
+                theme.colors.primary_foreground = rgb(0xFFFFFF).into();
+                theme.colors.ring = rgb(0x4A90B8).into();
+                theme.colors.border = rgb(0xE4E3DD).into();
+                theme.colors.input = rgb(0xE4E3DD).into();
+                theme.colors.foreground = rgb(0x1A1B1C).into();
+                theme.colors.muted_foreground = rgb(0x6B7280).into();
+                theme.colors.selection = rgb(0xA3D5E8).into();
+            });
+            let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("抖音弹幕中台控制台".into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
+                ..Default::default()
+            };
+            // 应用退出：在 App 级注册（窗口关闭后实体可能已释放，实体级 on_app_quit 会失效）
+            let backend_for_quit = backend.clone();
+            let quit_sub = cx.on_app_quit(move |_cx| {
+                backend_for_quit.shutdown_blocking();
+                async {}
+            });
+            std::mem::forget(quit_sub);
+
+            let backend_for_window = backend.clone();
+            let rx_for_window = rx_ui.clone();
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| {
+                    DyHubApp::new(
+                        window,
+                        cx,
+                        backend_for_window.clone(),
+                        rx_for_window.clone(),
+                    )
+                })
+            })
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+    Ok(())
+}

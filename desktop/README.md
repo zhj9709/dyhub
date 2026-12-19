@@ -1,0 +1,72 @@
+# DyHub 桌面客户端（Rust + GPUI Kit）
+
+DyHub 的 Windows 原生桌面客户端：界面使用 **GPUI Kit**，采集、管道、分发与管理 API 全部用 **Rust** 重写，不依赖 Node 服务端。
+
+## 运行
+
+在仓库根目录执行：
+
+```bash
+# 开发运行（需已安装 Rust stable + MSVC 工具链）
+cargo run --manifest-path desktop/Cargo.toml
+
+# 或构建发布版 exe，产物在 desktop/target/release/dyhub-desktop.exe
+cargo build --release --manifest-path desktop/Cargo.toml
+```
+
+桌面端默认监听 `8758`（Node 版默认 `8757`），可与 Node 服务同时运行；需要调整时设置 `DYHUB_PORT`。首次启动可能弹出 Windows 防火墙提示（默认监听 `0.0.0.0:8758`，供局域网 / OBS 消费端接入）；只在本机使用可设 `DYHUB_HOST=127.0.0.1`。
+
+## 功能
+
+- **账号管理**：新建/删除账号、导入 Cookie、清除 Cookie、网页登录（弹出真实 Chrome 窗口，支持扫码/验证码）、多账号隔离；点击账号卡片可指定「连接直播间」使用的账号。
+- **房间管理**：输入房间号或粘贴直播间链接连接/断开/删除/重连；房间列表持久化到 `data/rooms.json`，重启后以「已停止」恢复，可一键重连；支持按房间只看。
+- **实时事件流**：实时展示弹幕、礼物、进场、关注、点赞、统计、状态等事件，带时间、类型、等级/粉丝团/勋章标识与房间号。
+- **事件筛选**：按事件类型、财富等级、粉丝团等级、礼物钻数、是否包含等级隐藏用户实时过滤（`0` 或留空 = 不过滤）。
+- **顶栏统计**：服务状态、WS 客户端数、累计事件、事件/分、房间数、Webhook 数；底部显示最新操作提示与 API 地址。
+- **服务端接口**：内置 axum HTTP 服务，保留原有 REST API 以及 `/ws`（WebSocket）、`/api/events`（SSE）、Webhook 投递（HMAC-SHA256 签名），现有消费端可直接对接。
+- **双采集内核**：
+  - `browser`（默认）：启动系统 Chrome（headless），通过 CDP 旁观直播间 WebSocket 帧，解码 protobuf；支持发送弹幕、直播流地址、截图（API 层）。
+  - `lightweight`：纯代码直连 wss，cookie 链 + `X-Bogus` 签名（通过 `rquickjs` 在独立线程沙箱执行 `third_party/douyin-sign/sign.js`）+ 心跳/ack，连接快、零浏览器进程；需保留 `third_party/douyin-sign/`（AGPL，不修改、不并入 MIT 代码）。
+
+## 环境变量
+
+| 变量 | 说明 | 默认 |
+| --- | --- | --- |
+| `DYHUB_PORT` | 管理 API / WS / SSE 端口 | `8758` |
+| `DYHUB_HOST` | 监听地址 | `0.0.0.0` |
+| `DYHUB_COLLECTOR` | 采集内核：`browser` / `lightweight` | `browser` |
+| `DYHUB_CHROME` | Chrome / Chromium 可执行文件路径 | 自动探测 |
+| `DYHUB_HEADED` | `1` / `true` 时采集 Chrome 开有头模式（调试） | 无头 |
+| `DYHUB_DATA_DIR` | 数据目录（账号 `accounts/`、`rooms.json`、登录资料） | 仓库根目录 `data/`（与 Node 版兼容） |
+| `DYHUB_SIGN_DIR` | `a_bogus.js` / `sign.js` 所在目录（轻量内核） | 自动查找 `third_party/douyin-sign/` |
+| `DYHUB_COOKIE` | 启动时注入默认账号的 cookie | 无 |
+| `DYHUB_CHAT_INTERVAL_MS` | 同房间两条弹幕发送最小间隔 | `3000` |
+
+## 目录结构
+
+```
+desktop/
+  Cargo.toml
+  src/
+    main.rs                 入口（GPUI 窗口）
+    ui/mod.rs               GPUI Kit 控制台界面
+    backend/
+      types.rs              统一事件协议 / 过滤 / 持久化类型
+      proto.rs              prost 手写抖音 protobuf schema + 帧解码
+      normalizer.rs         抖音原始消息 → DanmakuEvent
+      cdp.rs                Chrome 启动器 + CDP WebSocket 客户端
+      browser.rs            浏览器内核（CDP 旁观帧 + 会话操作）
+      lightweight.rs        轻量内核（cookie 链 + wss 直连）
+      sign.rs               rquickjs 签名沙箱 + __ac_signature
+      collector.rs          房间生命周期 / 账号绑定 / 列表持久化
+      store.rs              账号与房间存储（兼容 Node 版 data/ 格式）
+      login.rs              网页登录窗口
+      bus.rs                事件总线 + 去重
+      server.rs             axum REST API / WS / SSE / Webhook
+      runtime.rs            后端门面（tokio runtime 与 UI 通道）
+```
+
+## 已知限制 / 后续
+
+- 还没有做安装包（NSIS/MSI）与自动更新；发布版目前是单个 exe，浏览器内核依赖本机 Chrome，轻量内核需要旁边可访问到 `third_party/douyin-sign/`（或用 `DYHUB_SIGN_DIR` 指定）。后续可将签名脚本作为外部资源随安装包分发，并补上托盘、开机自启等桌面能力。
+- 退出窗口时会自动断开房间并结束内置 Chrome；若在任务管理器直接强杀进程，headless Chrome 可能残留，需要手动结束。
