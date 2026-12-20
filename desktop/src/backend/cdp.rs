@@ -203,10 +203,12 @@ impl ChromeInstance {
         let pid = self.pid;
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW：避免退出时闪出 cmd 黑框
                 .status();
         }
         #[cfg(not(windows))]
@@ -226,6 +228,7 @@ pub async fn kill_pid_tree(pid: u32) {
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW：避免退出时闪出 cmd 黑框
             .status()
             .await;
     }
