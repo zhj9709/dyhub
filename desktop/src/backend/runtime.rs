@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -58,6 +59,14 @@ pub enum UiMessage {
     Event(DanmakuEvent),
     /// 操作结果提示：success | error | info
     Toast { kind: String, text: String },
+    /// 对接演示：连接状态（state: on | off | pending）
+    TestStatus { text: String, state: String },
+    /// 对接演示：系统提示行（kind: connecting | connected | error）
+    TestSystem { kind: String, text: String },
+    /// 对接演示：收到的一条事件
+    TestEvent(Value),
+    /// 对接演示：清空日志
+    TestClear,
 }
 
 #[derive(Clone)]
@@ -76,6 +85,7 @@ pub struct BackendHandle {
     pub ui_tx: Sender<UiMessage>,
     pub kernel: String,
     http: reqwest::Client,
+    test_abort: Arc<StdMutex<Option<tokio::task::AbortHandle>>>,
 }
 
 impl BackendHandle {
@@ -141,6 +151,7 @@ impl BackendHandle {
             ui_tx: rx_ui,
             kernel,
             http,
+            test_abort: Arc::new(StdMutex::new(None)),
         };
 
         // 后台任务在 tokio runtime 上启动
@@ -484,10 +495,259 @@ impl BackendHandle {
         });
     }
 
+    // ---- 对接演示：实时通道测试 ----
+
+    pub fn start_test(&self, channel: String, types: String, room: String) {
+        self.stop_test_inner(false);
+        let this = self.clone();
+        let (host, port) = {
+            let s = self.server.lock().unwrap();
+            (s.host.clone(), s.port)
+        };
+        let host = if host == "0.0.0.0" || host == "::" {
+            "127.0.0.1".to_string()
+        } else {
+            host
+        };
+        let types = {
+            let t = types.trim();
+            if t.is_empty() {
+                "chat,gift,member,follow,like,room".to_string()
+            } else {
+                t.to_string()
+            }
+        };
+        let room = room.trim().to_string();
+        let task = self.rt.spawn(async move {
+            let _ = this.ui_tx.send(UiMessage::TestClear).await;
+            let _ = this
+                .ui_tx
+                .send(UiMessage::TestStatus {
+                    text: "连接中…".into(),
+                    state: "pending".into(),
+                })
+                .await;
+            let result = if channel == "sse" {
+                let mut url = match url::Url::parse(&format!("http://{}:{}/api/events", host, port)) {
+                    Ok(u) => u,
+                    Err(e) => {
+                        let _ = this
+                            .ui_tx
+                            .send(UiMessage::TestSystem {
+                                kind: "error".into(),
+                                text: format!("✕ {}", e),
+                            })
+                            .await;
+                        return;
+                    }
+                };
+                {
+                    let mut qp = url.query_pairs_mut();
+                    if !room.is_empty() {
+                        qp.append_pair("roomId", &room);
+                    }
+                    qp.append_pair("types", &types);
+                }
+                this.run_test_sse(url.as_str()).await
+            } else {
+                let mut url = match url::Url::parse(&format!("ws://{}:{}/ws", host, port)) {
+                    Ok(u) => u,
+                    Err(e) => {
+                        let _ = this
+                            .ui_tx
+                            .send(UiMessage::TestSystem {
+                                kind: "error".into(),
+                                text: format!("✕ {}", e),
+                            })
+                            .await;
+                        return;
+                    }
+                };
+                {
+                    let mut qp = url.query_pairs_mut();
+                    if !room.is_empty() {
+                        qp.append_pair("roomId", &room);
+                    }
+                    qp.append_pair("types", &types);
+                }
+                this.run_test_ws(url.as_str()).await
+            };
+            if let Err(e) = result {
+                let _ = this
+                    .ui_tx
+                    .send(UiMessage::TestStatus {
+                        text: "连接错误".into(),
+                        state: "off".into(),
+                    })
+                    .await;
+                let _ = this
+                    .ui_tx
+                    .send(UiMessage::TestSystem {
+                        kind: "error".into(),
+                        text: format!("✕ {}", e),
+                    })
+                    .await;
+            }
+        });
+        *self.test_abort.lock().unwrap() = Some(task.abort_handle());
+    }
+
+    fn stop_test_inner(&self, notify: bool) {
+        if let Some(handle) = self.test_abort.lock().unwrap().take() {
+            handle.abort();
+        }
+        if notify {
+            let _ = self.ui_tx.try_send(UiMessage::TestStatus {
+                text: "未连接".into(),
+                state: "off".into(),
+            });
+        }
+    }
+
+    pub fn stop_test(&self) {
+        self.stop_test_inner(true);
+    }
+
+    async fn run_test_ws(&self, url: &str) -> anyhow::Result<()> {
+        use tokio_tungstenite::tungstenite::Message;
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await?;
+        let _ = self
+            .ui_tx
+            .send(UiMessage::TestStatus {
+                text: "已连接 (WebSocket)".into(),
+                state: "on".into(),
+            })
+            .await;
+        while let Some(msg) = ws.next().await {
+            match msg? {
+                Message::Text(text) => self.handle_test_payload(text.as_str()).await,
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        let _ = self
+            .ui_tx
+            .send(UiMessage::TestStatus {
+                text: "连接已断开".into(),
+                state: "off".into(),
+            })
+            .await;
+        let _ = ws.close(None).await;
+        Ok(())
+    }
+
+    async fn run_test_sse(&self, url: &str) -> anyhow::Result<()> {
+        let client = reqwest::Client::builder().build()?;
+        let resp = client.get(url).send().await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("SSE HTTP {}", resp.status());
+        }
+        let _ = self
+            .ui_tx
+            .send(UiMessage::TestStatus {
+                text: "已连接 (SSE)".into(),
+                state: "on".into(),
+            })
+            .await;
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            buf.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(pos) = buf.find('\n') {
+                let line = buf[..pos].trim().to_string();
+                buf.drain(..=pos);
+                if let Some(data) = line.strip_prefix("data:") {
+                    let data = data.trim();
+                    if !data.is_empty() {
+                        self.handle_test_payload(data).await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_test_payload(&self, text: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if ty == "__connecting" {
+            let rid = v.get("roomId").and_then(|x| x.as_str()).unwrap_or("");
+            let _ = self
+                .ui_tx
+                .send(UiMessage::TestStatus {
+                    text: format!("房间 {} 自动连接中…", rid),
+                    state: "pending".into(),
+                })
+                .await;
+            let _ = self
+                .ui_tx
+                .send(UiMessage::TestSystem {
+                    kind: "connecting".into(),
+                    text: format!("⟳ 房间 {} 未连接，已自动触发采集", rid),
+                })
+                .await;
+            return;
+        }
+        if ty == "__connected" {
+            let rid = v.get("roomId").and_then(|x| x.as_str()).unwrap_or("");
+            let step = v
+                .get("room")
+                .and_then(|r| r.get("progress"))
+                .and_then(|p| p.get("step"))
+                .and_then(|s| s.as_str());
+            let text = match step {
+                Some(s) => format!("✓ 房间 {} 已连接（{}）", rid, s),
+                None => format!("✓ 房间 {} 已连接", rid),
+            };
+            let _ = self
+                .ui_tx
+                .send(UiMessage::TestStatus {
+                    text: format!("房间 {} 已就绪", rid),
+                    state: "on".into(),
+                })
+                .await;
+            let _ = self
+                .ui_tx
+                .send(UiMessage::TestSystem {
+                    kind: "connected".into(),
+                    text,
+                })
+                .await;
+            return;
+        }
+        if ty == "__error" {
+            let rid = v.get("roomId").and_then(|x| x.as_str()).unwrap_or("");
+            let err = v
+                .get("error")
+                .and_then(|x| x.as_str())
+                .unwrap_or("房间连接失败");
+            let _ = self
+                .ui_tx
+                .send(UiMessage::TestStatus {
+                    text: format!("房间 {} 连接失败", rid),
+                    state: "off".into(),
+                })
+                .await;
+            let _ = self
+                .ui_tx
+                .send(UiMessage::TestSystem {
+                    kind: "error".into(),
+                    text: format!("✕ {}", err),
+                })
+                .await;
+            return;
+        }
+        let _ = self.ui_tx.send(UiMessage::TestEvent(v)).await;
+    }
+
     /// 退出前清理（同步阻塞，供 GPUI on_app_quit 回调内直接调用）：
     /// 断开所有房间、关闭登录窗口与内置 Chrome 进程。GPUI 只给异步 quit future 200ms，
     /// 因此在回调内同步等待清理完成，确保不留下孤儿 Chrome。
     pub fn shutdown_blocking(&self) {
+        self.stop_test_inner(false);
         let this = self.clone();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         self.rt.spawn(async move {

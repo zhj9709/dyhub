@@ -4,7 +4,8 @@
 //! 左侧 320px 管理栏 + 右侧事件卡片流。功能：账号 / 房间管理、实时事件流与筛选。
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
@@ -51,6 +52,12 @@ impl AssetSource for AppAssets {
         if path == "logo.png" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../../../src/ui/logo.png"))));
         }
+        if path == "github.svg" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/github.svg"))));
+        }
+        if path == "arrow-down.svg" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/arrow-down.svg"))));
+        }
         gpui_kit::assets::Assets.load(path)
     }
 
@@ -58,6 +65,12 @@ impl AssetSource for AppAssets {
         let mut list = gpui_kit::assets::Assets.list(path)?;
         if "logo.png".starts_with(path) {
             list.push("logo.png".into());
+        }
+        if "github.svg".starts_with(path) {
+            list.push("github.svg".into());
+        }
+        if "arrow-down.svg".starts_with(path) {
+            list.push("arrow-down.svg".into());
         }
         Ok(list)
     }
@@ -97,6 +110,196 @@ fn thousand_sep(n: i64) -> String {
         format!("-{}", out)
     } else {
         out
+    }
+}
+
+fn emoji_map() -> &'static HashMap<String, String> {
+    static MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let text = include_str!("../../../src/ui/emoji.js");
+        let lines: Vec<&str> = text.lines().collect();
+        let mut map = HashMap::new();
+        let mut i = 0;
+        while i < lines.len() {
+            let l = lines[i].trim();
+            if l.starts_with('\'') {
+                if let Some(end) = l[1..].find("':") {
+                    let key = l[1..1 + end].to_string();
+                    if i + 1 < lines.len() {
+                        let n = lines[i + 1].trim();
+                        if n.starts_with('\'') && n.contains("http") {
+                            let url = n
+                                .trim_start_matches('\'')
+                                .trim_end_matches(',')
+                                .trim_end_matches('\'')
+                                .trim_end_matches("';")
+                                .to_string();
+                            if url.starts_with("http") {
+                                map.insert(key, url);
+                                i += 2;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        map
+    })
+}
+
+fn emoji_img(url: &str, sticker: bool) -> AnyElement {
+    let size = if sticker { 48. } else { 20. };
+    img(SharedString::from(url.to_string()))
+        .w(px(size))
+        .h(px(size))
+        .rounded(px(if sticker { 6. } else { 3. }))
+        .object_fit(if sticker {
+            ObjectFit::Contain
+        } else {
+            ObjectFit::Cover
+        })
+        .into_any_element()
+}
+
+fn chat_content_what(data: &serde_json::Value) -> AnyElement {
+    let sticker = data
+        .get("sticker")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if let Some(parts) = data.get("parts").and_then(|v| v.as_array()) {
+        let has_emote = parts.iter().any(|p| {
+            p.get("type").and_then(|v| v.as_str()) == Some("emote")
+                && p.get("url").and_then(|v| v.as_str()).is_some()
+        });
+        if has_emote {
+            let mut segments: Vec<AnyElement> = Vec::new();
+            for part in parts {
+                match part.get("type").and_then(|v| v.as_str()) {
+                    Some("emote") => {
+                        if let Some(url) = part.get("url").and_then(|v| v.as_str()) {
+                            if !url.is_empty() {
+                                segments.push(emoji_img(url, sticker));
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+                            if !t.is_empty() {
+                                segments.push(div().child(t.to_string()).into_any_element());
+                            }
+                        }
+                    }
+                }
+            }
+            return div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(2.))
+                .min_w(px(0.))
+                .line_height(px(20.))
+                .children(segments)
+                .into_any_element();
+        }
+    }
+    let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
+    if content.is_empty() {
+        return div().into_any_element();
+    }
+    // 把 [表情名] 占位符替换为抖音 CDN 表情图（与 Web 版 renderEmojiText 一致）
+    let map = emoji_map();
+    let mut segments: Vec<AnyElement> = Vec::new();
+    let mut rest = content;
+    let mut found = false;
+    while let Some(start) = rest.find('[') {
+        let Some(rel_end) = rest[start + 1..].find(']') else {
+            break;
+        };
+        let end = start + 1 + rel_end;
+        let key = &rest[start..=end];
+        if let Some(url) = map.get(key) {
+            if start > 0 {
+                segments.push(div().child(rest[..start].to_string()).into_any_element());
+            }
+            segments.push(emoji_img(url, sticker));
+            found = true;
+            rest = &rest[end + 1..];
+        } else {
+            // 不是已知表情：把 '[' 当普通文本继续找下一个
+            let next = start + 1;
+            segments.push(div().child(rest[..next].to_string()).into_any_element());
+            rest = &rest[next..];
+        }
+    }
+    if !found {
+        return div().child(content.to_string()).into_any_element();
+    }
+    if !rest.is_empty() {
+        segments.push(div().child(rest.to_string()).into_any_element());
+    }
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(2.))
+        .min_w(px(0.))
+        .line_height(px(20.))
+        .children(segments)
+        .into_any_element()
+}
+
+fn gift_what(ev: &DanmakuEvent) -> AnyElement {
+    let data = &ev.data;
+    let name = data
+        .get("giftName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("礼物");
+    let repeat = data.get("repeatCount").and_then(|v| v.as_i64()).unwrap_or(0);
+    let combo = data.get("comboCount").and_then(|v| v.as_i64()).unwrap_or(0);
+    let cnt = repeat.max(combo).max(1);
+    let diamond = ev.diamond_count();
+    let mut row = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(2.))
+        .line_height(px(20.));
+    if let Some(icon) = data
+        .get("giftIcon")
+        .and_then(|v| v.as_str())
+        .filter(|u| !u.is_empty())
+    {
+        row = row.child(
+            img(SharedString::from(icon.to_string()))
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(px(4.))
+                .object_fit(ObjectFit::Cover),
+        );
+    } else {
+        row = row.child("🎁");
+    }
+    row = row
+        .child("送出 ")
+        .child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .child(name.to_string()),
+        )
+        .child(format!(" ×{}", cnt));
+    if diamond > 0 {
+        row = row.child(format!("（{}钻）", diamond));
+    }
+    row.into_any_element()
+}
+
+fn render_event_what(ev: &DanmakuEvent) -> AnyElement {
+    match ev.kind {
+        DanmakuEventType::Chat => chat_content_what(&ev.data),
+        DanmakuEventType::Gift => gift_what(ev),
+        _ => div().child(event_what(ev)).into_any_element(),
     }
 }
 
@@ -204,6 +407,21 @@ fn format_expiry(ms: i64) -> (String, bool) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewTab {
+    Monitor,
+    Docs,
+}
+
+enum TestLine {
+    System {
+        time: String,
+        text: String,
+        kind: String,
+    },
+    Event(DanmakuEvent),
+}
+
 struct ConnectingUi {
     room_id: String,
     started: Instant,
@@ -242,6 +460,18 @@ pub struct DyHubApp {
     feed_at_bottom: bool,
     unread_events: u64,
     sidebar_scroll: ScrollHandle,
+
+    active_tab: ViewTab,
+    docs_scroll: ScrollHandle,
+    test_scroll: ScrollHandle,
+    test_types_input: Entity<InputState>,
+    test_room_input: Entity<InputState>,
+    test_channel_ws: bool,
+    test_running: bool,
+    test_status: String,
+    test_dot: String,
+    test_lines: VecDeque<TestLine>,
+
     last_published: u64,
     last_rate_at: Instant,
     event_rate: f64,
@@ -295,6 +525,14 @@ impl DyHubApp {
                 .placeholder("0")
                 .default_value(saved_diamond)
         });
+
+        let test_types_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("chat,gift,member")
+                .default_value("chat,gift,member,follow")
+        });
+        let test_room_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("空=全部房间"));
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(
@@ -381,6 +619,16 @@ impl DyHubApp {
             feed_at_bottom: true,
             unread_events: 0,
             sidebar_scroll: ScrollHandle::new(),
+            active_tab: ViewTab::Monitor,
+            docs_scroll: ScrollHandle::new(),
+            test_scroll: ScrollHandle::new(),
+            test_types_input,
+            test_room_input,
+            test_channel_ws: true,
+            test_running: false,
+            test_status: "未连接".to_string(),
+            test_dot: "off".to_string(),
+            test_lines: VecDeque::new(),
             last_published: 0,
             last_rate_at: Instant::now(),
             event_rate: 0.0,
@@ -525,6 +773,30 @@ impl DyHubApp {
                     }
                 }
                 self.toast = Some((kind, text));
+            }
+            UiMessage::TestStatus { text, state } => {
+                self.test_status = text;
+                self.test_dot = state;
+            }
+            UiMessage::TestSystem { kind, text } => {
+                let time = chrono::Local::now().format("%H:%M:%S").to_string();
+                self.test_lines.push_back(TestLine::System { time, text, kind });
+                while self.test_lines.len() > 300 {
+                    self.test_lines.pop_front();
+                }
+                self.test_scroll.scroll_to_bottom();
+            }
+            UiMessage::TestEvent(v) => {
+                if let Ok(ev) = serde_json::from_value::<DanmakuEvent>(v) {
+                    self.test_lines.push_back(TestLine::Event(ev));
+                    while self.test_lines.len() > 300 {
+                        self.test_lines.pop_front();
+                    }
+                    self.test_scroll.scroll_to_bottom();
+                }
+            }
+            UiMessage::TestClear => {
+                self.test_lines.clear();
             }
         }
     }
@@ -672,6 +944,7 @@ impl DyHubApp {
             .hover(move |style| style.bg(rgb(hover)))
             .text_color(rgb(fg))
             .text_size(px(11.))
+            .line_height(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .child(label)
     }
@@ -692,6 +965,7 @@ impl DyHubApp {
             .hover(|style| style.bg(rgb(ACCENT_HOVER)))
             .text_color(rgb(BTN_TEXT))
             .text_size(px(13.))
+            .line_height(px(15.))
             .font_weight(FontWeight::MEDIUM)
             .child(label)
     }
@@ -712,6 +986,7 @@ impl DyHubApp {
             .hover(|style| style.bg(rgb(GHOST_HOVER)))
             .text_color(rgb(TEXT))
             .text_size(px(12.))
+            .line_height(px(15.))
             .font_weight(FontWeight::MEDIUM)
             .child(label)
     }
@@ -726,6 +1001,7 @@ impl DyHubApp {
             .bg(rgb(PILL_BG))
             .text_color(rgb(PILL_FG))
             .text_size(px(10.))
+            .line_height(px(11.))
             .font_family("Consolas")
             .child(text)
     }
@@ -747,6 +1023,7 @@ impl DyHubApp {
             .when_some(border, |el, color| el.border_1().border_color(rgb(color)))
             .text_color(rgb(fg))
             .text_size(px(10.))
+            .line_height(px(10.))
             .font_weight(FontWeight::BOLD)
             .child(text)
             .into_any_element()
@@ -808,6 +1085,7 @@ impl DyHubApp {
             .bg(rgb(bg))
             .text_color(rgb(fg))
             .text_size(px(11.))
+            .line_height(px(11.))
             .child(text.to_string())
             .into_any_element()
     }
@@ -835,23 +1113,15 @@ impl DyHubApp {
 
     // ------------------------------------------------------------ 顶栏
 
-    fn render_header(&self, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let snap = self.snapshot.as_ref();
-        let (dot_color, status_text, url) = match snap {
-            Some(s) => {
-                let (color, text) = match s.server.status.as_str() {
-                    "running" => (0x52C41A, "服务运行中"),
-                    "error" => (0xEA6668, "服务启动失败"),
-                    _ => (0xF0A020, "服务启动中"),
-                };
-                (color, text, s.server.url.clone())
-            }
-            None => (0xF0A020, "等待后端…", "—".to_string()),
-        };
         let stats: Vec<(&str, String)> = match snap {
             Some(s) => vec![
                 ("WS 客户端", s.server.ws_clients.to_string()),
-                ("累计事件", s.server.total_published.to_string()),
+                (
+                    "累计事件",
+                    thousand_sep(s.server.total_published as i64),
+                ),
                 ("事件/分", format!("{:.0}", self.event_rate)),
                 ("房间", s.rooms.len().to_string()),
             ],
@@ -868,7 +1138,13 @@ impl DyHubApp {
                     .items_center()
                     .gap(px(4.))
                     .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(label))
-                    .child(div().text_size(px(14.)).text_color(rgb(TEXT)).child(value))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(TEXT))
+                            .child(value),
+                    )
             }));
         let title = div()
             .flex()
@@ -884,18 +1160,74 @@ impl DyHubApp {
             .child(img(SharedString::from("logo.png")).w(px(120.)).h(px(30.)))
             .child(title)
             .child(stats_row);
+
+        let monitor_active = self.active_tab == ViewTab::Monitor;
+        let tab_monitor = div()
+            .id("tab-monitor")
+            .px(px(16.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(monitor_active, |el| {
+                el.bg(rgb(CARD)).text_color(rgb(TEXT)).shadow_xs()
+            })
+            .when(!monitor_active, |el| el.text_color(rgb(MUTED)))
+            .child("实时监控")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.active_tab = ViewTab::Monitor;
+                cx.notify();
+            }));
+        let tab_docs = div()
+            .id("tab-docs")
+            .px(px(16.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(!monitor_active, |el| {
+                el.bg(rgb(CARD)).text_color(rgb(TEXT)).shadow_xs()
+            })
+            .when(monitor_active, |el| el.text_color(rgb(MUTED)))
+            .child("对接演示")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.active_tab = ViewTab::Docs;
+                cx.notify();
+            }));
+        let tabs = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .bg(rgb(0xEEEEEE))
+            .rounded(px(10.))
+            .p(px(3.))
+            .child(tab_monitor)
+            .child(tab_docs);
+        let github = div()
+            .id("github-link")
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .child(
+                svg()
+                    .path("github.svg")
+                    .w(px(22.))
+                    .h(px(22.))
+                    .text_color(rgb(MUTED)),
+            )
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.open_url("https://github.com/ymstar/dyhub");
+            }));
         let right = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_4()
             .flex_shrink_0()
-            .child(div().w(px(10.)).h(px(10.)).rounded(px(5.)).bg(rgb(dot_color)))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child(format!("{} · {}", status_text, url)),
-            );
+            .child(tabs)
+            .child(github);
         div()
             .flex()
             .items_center()
@@ -1005,6 +1337,8 @@ impl DyHubApp {
                     .child(self.section_title("账号管理"))
                     .child(
                         self.card_btn("account-new", "+ 新建", BtnKind::Primary)
+                            .px(px(8.))
+                            .py(px(2.))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.creating_account = !this.creating_account;
                                 cx.notify();
@@ -1492,9 +1826,14 @@ impl DyHubApp {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .flex_wrap()
+                .min_w(px(0.))
+                .overflow_hidden()
                 .child(
                     div()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(TEXT))
@@ -1525,6 +1864,9 @@ impl DyHubApp {
                                     el.child(
                                         div()
                                             .mt(px(1.))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .text_size(px(11.))
                                             .text_color(rgb(MUTED))
                                             .child(title),
@@ -1535,7 +1877,7 @@ impl DyHubApp {
             let foot = div()
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(6.))
                 .mt(px(2.))
                 .text_size(px(11.))
                 .text_color(rgb(MUTED))
@@ -1613,13 +1955,23 @@ impl DyHubApp {
                     })),
             );
 
+            let pulse = if room.status == "connecting" {
+                let t = (now_ms() % 1600) as f32 / 1600.0;
+                0.45 + 0.55 * (1.0 - (2.0 * t - 1.0).abs())
+            } else {
+                1.0
+            };
             let right = div()
                 .flex()
                 .flex_col()
                 .items_end()
                 .gap(px(6.))
                 .flex_shrink_0()
-                .child(self.status_pill(&st_text, st_bg, st_fg))
+                .child(
+                    div()
+                        .opacity(pulse)
+                        .child(self.status_pill(&st_text, st_bg, st_fg)),
+                )
                 .child(right_btns);
             let is_viewing = self.room_filter.as_deref() == Some(room.room_id.as_str());
             let rid_click = room.room_id.clone();
@@ -1638,7 +1990,7 @@ impl DyHubApp {
                     .rounded(px(10.))
                     .bg(rgb(if is_viewing { ACTIVE_BG } else { CARD }))
                     .cursor_pointer()
-                    .hover(|s| s.border_color(rgb(ACCENT_DARK)))
+                    .hover(|s| s.border_color(rgb(ACCENT_DARK)).bg(rgb(0xF8FBFD)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.room_filter = Some(rid_click.clone());
                         this.room_picker_open = false;
@@ -1670,8 +2022,8 @@ impl DyHubApp {
                     .small()
                     .bg(rgb(FILTER_BG))
                     .rounded(px(20.))
-                    .px(px(8.))
-                    .py(px(2.))
+                    .px(px(10.))
+                    .py(px(4.))
                     .text_color(rgb(TEXT))
                     .on_change(cx.listener(move |this, checked: &bool, _, cx| {
                         this.type_checked[idx] = *checked;
@@ -1740,9 +2092,9 @@ impl DyHubApp {
                 .gap(px(3.))
                 .bg(rgb(FILTER_BG))
                 .rounded(px(20.))
-                .pl(px(8.))
-                .pr(px(4.))
-                .py(px(3.))
+                .pl(px(10.))
+                .pr(px(6.))
+                .py(px(4.))
                 .text_size(px(12.))
                 .text_color(rgb(TEXT))
                 .child(label.to_string())
@@ -1751,6 +2103,7 @@ impl DyHubApp {
                         .appearance(false)
                         .cleanable(false)
                         .small()
+                        .text_align(TextAlign::Center)
                         .w(px(36.)),
                 );
             if !suffix.is_empty() {
@@ -1766,8 +2119,8 @@ impl DyHubApp {
                 .xsmall()
                 .bg(rgb(FILTER_BG))
                 .rounded(px(20.))
-                .px(px(8.))
-                .py(px(2.))
+                .px(px(10.))
+                .py(px(4.))
                 .text_color(rgb(TEXT))
                 .on_change(cx.listener(|this, checked: &bool, _, cx| {
                     this.include_hidden = *checked;
@@ -1816,8 +2169,8 @@ impl DyHubApp {
             .justify_between()
             .gap_2()
             .cursor_pointer()
-            .px(px(8.))
-            .py(px(6.))
+            .px(px(10.))
+            .py(px(8.))
             .border_1()
             .border_color(rgb(if self.room_picker_open {
                 ACCENT_DARK
@@ -1826,7 +2179,7 @@ impl DyHubApp {
             }))
             .rounded(px(8.))
             .bg(rgb(CARD))
-            .text_size(px(12.))
+            .text_size(px(13.))
             .text_color(rgb(TEXT))
             .child(label)
             .child(div().text_size(px(10.)).text_color(rgb(MUTED)).child("▾"))
@@ -1900,7 +2253,7 @@ impl DyHubApp {
                 div()
                     .text_size(px(11.))
                     .text_color(rgb(MUTED))
-                    .child("点击房间卡片也可切换查看"),
+                    .child("点击下方房间也可切换查看"),
             )
             .into_any_element()
     }
@@ -1916,6 +2269,7 @@ impl DyHubApp {
             .bg(rgb(kind_color(ev.kind)))
             .text_color(rgb(0xFFFFFF))
             .text_size(px(11.))
+            .line_height(px(11.))
             .child(ev.kind.label());
         let mut row = div()
             .flex()
@@ -1945,6 +2299,8 @@ impl DyHubApp {
                         .flex_shrink_0()
                         .max_w(px(160.))
                         .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_color(rgb(ACCENT_DARK))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(13.))
@@ -1995,7 +2351,7 @@ impl DyHubApp {
                 .flex_1()
                 .min_w(px(0.))
                 .text_color(rgb(TEXT))
-                .child(event_what(ev)),
+                .child(render_event_what(ev)),
         )
         .child(
             div()
@@ -2111,9 +2467,20 @@ impl DyHubApp {
             .justify_center()
             .cursor_pointer()
             .text_color(rgb(ACCENT_DARK))
-            .text_size(px(18.))
+            .shadow(vec![BoxShadow::new(
+                px(0.),
+                px(6.),
+                hsla(0., 0., 0., 0.14),
+            )
+            .blur_radius(px(18.))])
             .hover(|s| s.bg(rgb(0xF7F7F5)))
-            .child("↓")
+            .child(
+                svg()
+                    .path("arrow-down.svg")
+                    .w(px(18.))
+                    .h(px(18.))
+                    .text_color(rgb(ACCENT_DARK)),
+            )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.feed_at_bottom = true;
                 this.unread_events = 0;
@@ -2183,7 +2550,7 @@ impl DyHubApp {
                     "连接成功".into(),
                     Some("弹幕采集已开始".into()),
                     "✓".into(),
-                    0x2D7A4C,
+                    0x52C41A,
                     1.0,
                 ),
                 Some(false) => (
@@ -2270,6 +2637,12 @@ impl DyHubApp {
             .border_1()
             .border_color(rgb(BORDER))
             .rounded(px(18.))
+            .shadow(vec![BoxShadow::new(
+                px(0.),
+                px(12.),
+                hsla(0., 0., 0., 0.10),
+            )
+            .blur_radius(px(40.))])
             .pt(px(26.))
             .pb(px(22.))
             .px(px(24.))
@@ -2367,6 +2740,512 @@ impl DyHubApp {
         )
     }
 
+    // ------------------------------------------------------------ 对接演示视图
+
+    fn doc_card(
+        &self,
+        badge: &str,
+        badge_bg: u32,
+        badge_fg: u32,
+        title: &str,
+        addr: &str,
+        copyable: bool,
+        params: &str,
+        code: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let addr_copy = addr.to_string();
+        let mut addr_el = div()
+            .relative()
+            .w_full()
+            .min_w(px(0.))
+            .my(px(8.))
+            .px(px(10.))
+            .py(px(8.))
+            .bg(rgb(0xF4F4F2))
+            .rounded(px(8.))
+            .font_family("Consolas")
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(rgb(0x333333))
+            .child(div().pr(px(if copyable { 52. } else { 0. })).child(addr.to_string()));
+        if copyable {
+            addr_el = addr_el.child(
+                div()
+                    .id(format!("copy-{}", badge))
+                    .absolute()
+                    .right(px(6.))
+                    .top(px(6.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .bg(rgb(CARD))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .line_height(px(12.))
+                    .text_color(rgb(TEXT))
+                    .child("复制")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(addr_copy.clone()));
+                    })),
+            );
+        }
+        div()
+            .flex_1()
+            .min_w(px(320.))
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded(px(14.))
+            .p_4()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mb(px(4.))
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(20.))
+                            .bg(rgb(badge_bg))
+                            .text_color(rgb(badge_fg))
+                            .text_size(px(11.))
+                            .line_height(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(badge.to_string()),
+                    )
+                    .child(title.to_string()),
+            )
+            .child(addr_el)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .line_height(px(20.))
+                    .child(params.to_string()),
+            )
+            .child(
+                div()
+                    .id(format!("code-{}", badge))
+                    .mt(px(8.))
+                    .bg(rgb(0xF8F8F6))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded(px(8.))
+                    .p(px(10.))
+                    .text_size(px(11.5))
+                    .font_family("Consolas")
+                    .text_color(rgb(0x333333))
+                    .line_height(px(18.4))
+                    .whitespace_nowrap()
+                    .overflow_x_scroll()
+                    .child(code.to_string()),
+            )
+            .into_any_element()
+    }
+
+    fn render_test_line(&self, line: &TestLine, cx: &mut Context<Self>) -> AnyElement {
+        match line {
+            TestLine::System { time, text, kind } => {
+                let color = match kind.as_str() {
+                    "connected" => 0x2D7A4C,
+                    "error" => 0xAA3333,
+                    _ => 0xA8781A,
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .py(px(2.))
+                    .border_b_1()
+                    .border_color(rgb(0xECECE8))
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .text_color(rgb(0x333333))
+                    .child(div().flex_shrink_0().text_color(rgb(0x999999)).child(time.clone()))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(color))
+                            .child(text.clone()),
+                    )
+                    .into_any_element()
+            }
+            TestLine::Event(ev) => {
+                let time = chrono::DateTime::from_timestamp_millis(if ev.received_at > 0 {
+                    ev.received_at
+                } else {
+                    ev.ts
+                })
+                .map(|dt| {
+                    dt.with_timezone(&chrono::Local)
+                        .format("%H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_else(|| "--:--:--".to_string());
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .py(px(2.))
+                    .border_b_1()
+                    .border_color(rgb(0xECECE8))
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .text_color(rgb(0x333333))
+                    .child(div().flex_shrink_0().text_color(rgb(0x999999)).child(time))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(ACCENT_DARK))
+                            .child(format!("[{}]", ev.kind.label())),
+                    );
+                if let Some(user) = &ev.user {
+                    let nick = if !user.nickname.is_empty() {
+                        user.nickname.clone()
+                    } else {
+                        user.id.clone()
+                    };
+                    let initial = nick.chars().next().unwrap_or('?');
+                    row = row.child(self.avatar_image(user.avatar.as_deref(), initial, 20.));
+                    row = row.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(ACCENT_DARK))
+                            .child(nick),
+                    );
+                    let pay = user.pay_level.unwrap_or(0);
+                    if pay > 0 {
+                        row = row.child(self.small_chip(
+                            format!("Lv{}", pay),
+                            0xFFF3CC,
+                            0x8A5A00,
+                            Some(0xF0D089),
+                        ));
+                    } else {
+                        row = row.child(self.small_chip(
+                            "Lv?",
+                            0xF2F2F0,
+                            0x8A8A90,
+                            Some(0xE0E0DC),
+                        ));
+                    }
+                    if let Some(fans) = &user.fans_club {
+                        if fans.level > 0 {
+                            row = row.child(self.small_chip(
+                                format!("团{}", fans.level),
+                                0xFFE9DB,
+                                0x9C4F16,
+                                Some(0xF2CBAF),
+                            ));
+                        }
+                    }
+                }
+                let _ = cx;
+                row.child(
+                    div()
+                        .min_w(px(0.))
+                        .text_color(rgb(0x333333))
+                        .child(render_event_what(ev)),
+                )
+                .into_any_element()
+            }
+        }
+    }
+
+    fn render_docs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let snap = self.snapshot.as_ref();
+        let base_url = snap
+            .map(|s| s.server.url.clone())
+            .unwrap_or_else(|| "http://localhost:8758".to_string());
+        let host = base_url
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .to_string();
+        let ws_proto = if base_url.starts_with("https://") {
+            "wss"
+        } else {
+            "ws"
+        };
+        let demo_rid = snap
+            .and_then(|s| s.rooms.first().map(|r| r.room_id.clone()))
+            .unwrap_or_else(|| "708764876300".to_string());
+        let ws_addr = format!(
+            "{}://{}/ws?roomId={}&types=chat,gift",
+            ws_proto, host, demo_rid
+        );
+        let sse_addr = format!(
+            "http://{}/api/events?roomId={}&types=chat,gift",
+            host, demo_rid
+        );
+        let ws_code = format!(
+            "// 弹幕墙 / 弹幕游戏\nconst ws = new WebSocket('{}');\nws.onmessage = (m) => {{\n  const ev = JSON.parse(m.data);\n  if (ev.type === '__hello') return;\n  // 房间未连接时后端自动触发采集，推送进度帧：\n  if (ev.type === '__connecting') return console.log('房间连接中…');\n  if (ev.type === '__connected') return console.log('房间已就绪');\n  if (ev.type === '__error') return console.error(ev.error);\n  // ev: {{ id, roomId, type, ts, user, data }}\n  console.log(ev.user?.nickname, ev.data?.content ?? ev.type);\n}};",
+            ws_addr
+        );
+        let sse_code = format!(
+            "// 浏览器一行接入\nconst es = new EventSource('{}');\nes.onmessage = (e) => {{\n  const ev = JSON.parse(e.data);\n  console.log(ev);\n}};",
+            sse_addr
+        );
+        let wh_code = format!(
+            "# 注册 Webhook\ncurl -X POST http://{}/api/webhooks \\\n  -H 'Content-Type: application/json' \\\n  -d '{{\"roomId\":\"{}\",\"url\":\"https://your-server/hook\",\"secret\":\"your-secret\"}}'\n\n# 事件将 POST 到 url，带签名头：\n# X-DyHub-Signature: sha256=<HMAC-SHA256(secret, body)>",
+            host, demo_rid
+        );
+        let cards = div()
+            .flex()
+            .gap_3()
+            .flex_wrap()
+            .w_full()
+            .child(self.doc_card(
+                "WebSocket",
+                0xDCEBF5,
+                0x2D6A9E,
+                "实时推送 · 低延迟",
+                &ws_addr,
+                true,
+                "参数：roomId（选填，即连接时输入的直播间号 / live.douyin.com 链接尾号，如 708764876300；留空 = 订阅全部房间混流）· types（逗号分隔，chat,gift,member,follow,like,room,unknown）· minPayLevel（选填，财富/荣誉等级下限，如 20）· minFansLevel（选填，粉丝团等级下限）· minDiamond（选填，礼物钻石下限，仅作用于礼物）· excludeHiddenLevel（选填，=1 时把等级隐藏的用户按 0 级过滤）\n场景：网页弹幕墙 / 弹幕游戏 / 实时看板",
+                &ws_code,
+                cx,
+            ))
+            .child(self.doc_card(
+                "SSE",
+                0xD9F0E3,
+                0x2D7A4C,
+                "EventSource · 一行接入",
+                &sse_addr,
+                true,
+                "参数：同 WebSocket（roomId / types / minPayLevel / minFansLevel / minDiamond / excludeHiddenLevel），GET 请求\n场景：浏览器原生订阅，无需额外依赖",
+                &sse_code,
+                cx,
+            ))
+            .child(self.doc_card(
+                "Webhook",
+                0xFDF0D5,
+                0xA8781A,
+                "服务端回调 · 签名鉴权",
+                "POST /api/webhooks",
+                false,
+                "请求体：roomId（必填）· url（必填，接收地址）· secret（选填，HMAC-SHA256 签名）· types（选填，事件类型）· minPayLevel / minFansLevel / minDiamond / excludeHiddenLevel（选填，等级与礼物钻石下限）\n事件 POST 到 url，签名头：X-DyHub-Signature: sha256=<hmac>",
+                &wh_code,
+                cx,
+            ));
+
+        // 实时对接测试
+        let channel_label = if self.test_channel_ws { "WebSocket" } else { "SSE" };
+        let channel_select = div()
+            .id("test-channel")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(6.))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded(px(8.))
+            .bg(rgb(CARD))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .text_color(rgb(TEXT))
+            .child(channel_label)
+            .child(div().text_size(px(10.)).text_color(rgb(MUTED)).child("▾"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.test_channel_ws = !this.test_channel_ws;
+                cx.notify();
+            }));
+        let field = |label: &str, control: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(13.))
+                .text_color(rgb(TEXT))
+                .child(label.to_string())
+                .child(control)
+        };
+        let start_btn = self
+            .main_btn("test-start", "开始")
+            .when(self.test_running, |el| el.opacity(0.5))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.test_running {
+                    return;
+                }
+                let types = this.test_types_input.read(cx).value().to_string();
+                let room = this.test_room_input.read(cx).value().to_string();
+                this.test_running = true;
+                this.backend.start_test(
+                    if this.test_channel_ws {
+                        "ws".to_string()
+                    } else {
+                        "sse".to_string()
+                    },
+                    types,
+                    room,
+                );
+                cx.notify();
+            }));
+        let stop_btn = div()
+            .id("test-stop")
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .px(px(14.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(DANGER_BG))
+            .text_color(rgb(DANGER_TEXT))
+            .text_size(px(13.))
+            .line_height(px(15.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(self.test_running, |el| el.cursor_pointer())
+            .when(!self.test_running, |el| el.opacity(0.5))
+            .child("停止")
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !this.test_running {
+                    return;
+                }
+                this.test_running = false;
+                this.backend.stop_test();
+                cx.notify();
+            }));
+        let dot_color = match self.test_dot.as_str() {
+            "on" => 0x52C41A,
+            "pending" => 0xF0A020,
+            _ => 0xBBBBBB,
+        };
+        let status = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .child(div().w(px(8.)).h(px(8.)).rounded(px(4.)).bg(rgb(dot_color)))
+            .child(self.test_status.clone());
+        let head = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .flex_wrap()
+            .mb(px(12.))
+            .child(field(
+                "通道",
+                channel_select.into_any_element(),
+            ))
+            .child(field(
+                "类型",
+                Input::new(&self.test_types_input)
+                    .w(px(150.))
+                    .into_any_element(),
+            ))
+            .child(field(
+                "房间",
+                Input::new(&self.test_room_input)
+                    .w(px(190.))
+                    .into_any_element(),
+            ))
+            .child(start_btn)
+            .child(stop_btn)
+            .child(status);
+
+        let lines: Vec<AnyElement> = if self.test_lines.is_empty() {
+            vec![
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .p(px(12.))
+                    .text_size(px(13.))
+                    .text_color(rgb(MUTED))
+                    .font_family("Microsoft YaHei")
+                    .child("点击\"开始\"订阅事件流，验证分发通道。")
+                    .into_any_element(),
+            ]
+        } else {
+            self.test_lines
+                .iter()
+                .map(|l| self.render_test_line(l, cx))
+                .collect()
+        };
+        let test_area = div()
+            .w_full()
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded(px(14.))
+            .p_4()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .mb(px(10.))
+                    .child("实时对接测试"),
+            )
+            .child(head)
+            .child(
+                div()
+                    .id("test-feed")
+                    .w_full()
+                    .h(px(300.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.test_scroll)
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded(px(10.))
+                    .bg(rgb(0xFAFAF8))
+                    .p(px(10.))
+                    .font_family("Consolas")
+                    .text_size(px(11.5))
+                    .flex()
+                    .flex_col()
+                    .children(lines),
+            );
+
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .relative()
+            .flex()
+            .bg(rgb(BG))
+            .child(
+                div()
+                    .id("docs")
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(0.))
+                    .overflow_y_scroll()
+                    .overflow_x_hidden()
+                    .track_scroll(&self.docs_scroll)
+                    .pt(px(20.))
+                    .pb(px(20.))
+                    .pl(px(20.))
+                    .pr(px(36.))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(cards)
+                    .child(test_area),
+            )
+            .child(
+                Scrollbar::vertical(&self.docs_scroll)
+                    .id("docs-scrollbar")
+                    .mode(ScrollbarMode::Always)
+                    .viewport_from_layout(),
+            )
+            .into_any_element()
+    }
+
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let kernel_label = match self.snapshot.as_ref().map(|s| s.kernel.as_str()) {
             Some("lightweight") => "纯代码直连 wss + X-Bogus 签名",
@@ -2408,7 +3287,6 @@ impl DyHubApp {
         div()
             .flex()
             .items_center()
-            .justify_between()
             .gap_4()
             .flex_wrap()
             .px(px(20.))
@@ -2430,6 +3308,17 @@ impl DyHubApp {
 impl Render for DyHubApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let overlay = self.render_connecting_overlay();
+        let view = match self.active_tab {
+            ViewTab::Monitor => div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_hidden()
+                .child(self.render_sidebar(cx))
+                .child(self.render_feed(cx))
+                .into_any_element(),
+            ViewTab::Docs => self.render_docs(cx),
+        };
         div()
             .size_full()
             .relative()
@@ -2438,15 +3327,7 @@ impl Render for DyHubApp {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .child(self.render_header(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_hidden()
-                    .child(self.render_sidebar(cx))
-                    .child(self.render_feed(cx)),
-            )
+            .child(view)
             .child(self.render_footer(cx))
             .when_some(overlay, |el, ov| el.child(ov))
     }
