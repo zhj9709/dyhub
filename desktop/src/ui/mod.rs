@@ -17,6 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::backend::runtime::{AppSnapshot, BackendHandle, UiMessage};
+use crate::backend::store::{load_ui_settings, save_ui_settings, UiSettings};
 use crate::backend::types::{
     now_ms, parse_threshold, AccountStatus, DanmakuEvent, DanmakuEventType, EventFilter, RoomInfo,
 };
@@ -263,9 +264,37 @@ impl DyHubApp {
         let cookie_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("粘贴 Cookie（含 sessionid_ss 的整行）")
         });
-        let min_pay_input = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
-        let min_fans_input = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
-        let min_diamond_input = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+        // 恢复上次的事件筛选设置
+        let saved_ui = load_ui_settings();
+        let mut type_checked = [true, true, true, true, false, false, false, false];
+        let mut include_hidden = true;
+        let mut saved_pay = String::new();
+        let mut saved_fans = String::new();
+        let mut saved_diamond = String::new();
+        if let Some(s) = saved_ui {
+            if s.type_checked.len() == 8 {
+                type_checked.copy_from_slice(&s.type_checked);
+            }
+            include_hidden = s.include_hidden;
+            saved_pay = s.min_pay;
+            saved_fans = s.min_fans;
+            saved_diamond = s.min_diamond;
+        }
+        let min_pay_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("0")
+                .default_value(saved_pay)
+        });
+        let min_fans_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("0")
+                .default_value(saved_fans)
+        });
+        let min_diamond_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("0")
+                .default_value(saved_diamond)
+        });
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(
@@ -304,6 +333,17 @@ impl DyHubApp {
                 }
             },
         ));
+        for input in [&min_pay_input, &min_fans_input, &min_diamond_input] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _state, event, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.save_filters(cx);
+                    }
+                },
+            ));
+        }
 
         let ui_task = cx.spawn(async move |this, cx| {
             while let Ok(msg) = rx_ui.recv().await {
@@ -320,8 +360,8 @@ impl DyHubApp {
             snapshot: None,
             events: VecDeque::new(),
             room_filter: None,
-            type_checked: [true, true, true, true, false, false, false, false],
-            include_hidden: true,
+            type_checked,
+            include_hidden,
             room_input,
             account_name_input,
             cookie_input,
@@ -457,8 +497,16 @@ impl DyHubApp {
                 while self.events.len() > 800 {
                     self.events.pop_front();
                 }
-                if self.feed_at_bottom {
+                // 以滚动句柄的真实偏移判断是否在底部，避免状态滞后导致误自动滚动。
+                // 阈值取 1px：GPUI 滚轮一格约 1 行（~20px），阈值过大会把刚上滚一格仍当成在底部。
+                let at_bottom = {
+                    let h = &self.feed_scroll;
+                    h.max_offset().y + h.offset().y <= px(1.)
+                };
+                self.feed_at_bottom = at_bottom;
+                if at_bottom {
                     self.feed_scroll.scroll_to_bottom();
+                    self.unread_events = 0;
                 } else if visible {
                     self.unread_events += 1;
                 }
@@ -524,6 +572,46 @@ impl DyHubApp {
             c.done = Some((false, "连接超时（45s）：直播间可能未开播或网络异常".into()));
             c.dismiss_at = Some(now + Duration::from_millis(3000));
         }
+    }
+
+    fn save_filters(&self, cx: &App) {
+        let settings = UiSettings {
+            type_checked: self.type_checked.to_vec(),
+            include_hidden: self.include_hidden,
+            min_pay: self.min_pay_input.read(cx).value().to_string(),
+            min_fans: self.min_fans_input.read(cx).value().to_string(),
+            min_diamond: self.min_diamond_input.read(cx).value().to_string(),
+        };
+        save_ui_settings(&settings);
+    }
+
+    fn bump_threshold(
+        &mut self,
+        which: usize,
+        delta: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = match which {
+            0 => self.min_pay_input.clone(),
+            1 => self.min_fans_input.clone(),
+            _ => self.min_diamond_input.clone(),
+        };
+        let current = input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0);
+        let next = (current + delta).max(0);
+        let text = if next == 0 {
+            String::new()
+        } else {
+            next.to_string()
+        };
+        input.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.save_filters(cx);
+        cx.notify();
     }
 
     fn ui_filter(&self, cx: &App) -> EventFilter {
@@ -874,12 +962,17 @@ impl DyHubApp {
                 div()
                     .id("sidebar")
                     .flex_1()
+                    .min_w(px(0.))
                     .h_full()
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .p_4()
+                    .pt(px(16.))
+                    .pb(px(16.))
+                    .pl(px(16.))
+                    .pr(px(32.))
                     .overflow_y_scroll()
+                    .overflow_x_hidden()
                     .track_scroll(&self.sidebar_scroll)
                     .children(children),
             )
@@ -947,7 +1040,12 @@ impl DyHubApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.account_name_input).w_full()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(Input::new(&self.account_name_input).w_full().min_w(px(0.))),
+                    )
                     .child(ok_btn)
                     .child(cancel_btn),
             );
@@ -1137,7 +1235,7 @@ impl DyHubApp {
                             .text_color(rgb(MUTED))
                             .child(format!("导入 Cookie 到「{}」", target_name)),
                     )
-                    .child(Input::new(&self.cookie_input).w_full())
+                    .child(Input::new(&self.cookie_input).w_full().min_w(px(0.)))
                     .child(
                         div()
                             .flex()
@@ -1214,6 +1312,7 @@ impl DyHubApp {
         let trigger = div()
             .id("account-select")
             .flex_1()
+            .min_w(px(0.))
             .flex()
             .items_center()
             .justify_between()
@@ -1231,8 +1330,8 @@ impl DyHubApp {
             .bg(rgb(CARD))
             .text_size(px(12.))
             .text_color(rgb(TEXT))
-            .child(selected_label)
-            .child(div().text_size(px(10.)).text_color(rgb(MUTED)).child("▾"))
+            .child(div().min_w(px(0.)).overflow_hidden().text_ellipsis().child(selected_label))
+            .child(div().flex_shrink_0().text_size(px(10.)).text_color(rgb(MUTED)).child("▾"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.account_picker_open = !this.account_picker_open;
                 this.room_picker_open = false;
@@ -1249,7 +1348,12 @@ impl DyHubApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.room_input).w_full()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(Input::new(&self.room_input).w_full().min_w(px(0.))),
+                    )
                     .child(self.main_btn("room-connect", "连接").on_click(
                         cx.listener(|this, _, window, cx| {
                             let raw = this.room_input.read(cx).value().to_string();
@@ -1571,6 +1675,7 @@ impl DyHubApp {
                     .text_color(rgb(TEXT))
                     .on_change(cx.listener(move |this, checked: &bool, _, cx| {
                         this.type_checked[idx] = *checked;
+                        this.save_filters(cx);
                         cx.notify();
                     }))
                     .into_any_element()
@@ -1582,19 +1687,61 @@ impl DyHubApp {
             .items_center()
             .flex_wrap()
             .gap(px(6.));
-        let pills: [(&str, &Entity<InputState>, &str); 3] = [
-            ("财富 ≥", &self.min_pay_input, ""),
-            ("粉丝团 ≥", &self.min_fans_input, ""),
-            ("礼物 ≥", &self.min_diamond_input, "钻"),
+        let pills: [(&str, &Entity<InputState>, &str, usize); 3] = [
+            ("财富 ≥", &self.min_pay_input, "", 0),
+            ("粉丝团 ≥", &self.min_fans_input, "", 1),
+            ("礼物 ≥", &self.min_diamond_input, "钻", 2),
         ];
-        for (label, input, suffix) in pills {
+        for (label, input, suffix, which) in pills {
+            let step_btn = |id: &'static str, text: &'static str, delta: i64, cx: &mut Context<Self>| {
+                div()
+                    .id(id)
+                    .w(px(16.))
+                    .h(px(16.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(CARD))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .hover(|s| s.bg(rgb(GHOST_BG)).text_color(rgb(TEXT)))
+                    .child(text)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.bump_threshold(which, delta, window, cx);
+                    }))
+            };
+            let minus = step_btn(
+                match which {
+                    0 => "thresh-pay-minus",
+                    1 => "thresh-fans-minus",
+                    _ => "thresh-diamond-minus",
+                },
+                "-",
+                -1,
+                cx,
+            );
+            let plus = step_btn(
+                match which {
+                    0 => "thresh-pay-plus",
+                    1 => "thresh-fans-plus",
+                    _ => "thresh-diamond-plus",
+                },
+                "+",
+                1,
+                cx,
+            );
             let mut pill = div()
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(3.))
                 .bg(rgb(FILTER_BG))
                 .rounded(px(20.))
-                .px(px(10.))
+                .pl(px(8.))
+                .pr(px(4.))
                 .py(px(3.))
                 .text_size(px(12.))
                 .text_color(rgb(TEXT))
@@ -1604,11 +1751,12 @@ impl DyHubApp {
                         .appearance(false)
                         .cleanable(false)
                         .small()
-                        .w(px(44.)),
+                        .w(px(36.)),
                 );
             if !suffix.is_empty() {
-                pill = pill.child(format!(" {}", suffix));
+                pill = pill.child(suffix.to_string());
             }
+            pill = pill.child(minus).child(plus);
             lv_row = lv_row.child(pill);
         }
         lv_row = lv_row.child(
@@ -1623,6 +1771,7 @@ impl DyHubApp {
                 .text_color(rgb(TEXT))
                 .on_change(cx.listener(|this, checked: &bool, _, cx| {
                     this.include_hidden = *checked;
+                    this.save_filters(cx);
                     cx.notify();
                 })),
         );
@@ -1908,20 +2057,28 @@ impl DyHubApp {
                     .id("feed")
                     .flex_1()
                     .w_full()
+                    .min_w(px(0.))
                     .overflow_y_scroll()
+                    .overflow_x_hidden()
                     .track_scroll(&self.feed_scroll)
-                    .on_scroll(cx.listener(|this, _, _, cx| {
-                        let at_bottom = {
-                            let h = &this.feed_scroll;
-                            h.max_offset().y + h.offset().y <= px(32.)
-                        };
-                        this.feed_at_bottom = at_bottom;
-                        if at_bottom {
-                            this.unread_events = 0;
-                        }
-                        cx.notify();
+                    .on_scroll(cx.listener(|_this, _, window, cx| {
+                        // 滚动偏移在事件处理后才落到布局，下一帧再判断是否在底部
+                        cx.on_next_frame(window, |this, _, cx| {
+                            let at_bottom = {
+                                let h = &this.feed_scroll;
+                                h.max_offset().y + h.offset().y <= px(1.)
+                            };
+                            this.feed_at_bottom = at_bottom;
+                            if at_bottom {
+                                this.unread_events = 0;
+                            }
+                            cx.notify();
+                        });
                     }))
-                    .p_4()
+                    .pt(px(16.))
+                    .pb(px(16.))
+                    .pl(px(16.))
+                    .pr(px(32.))
                     .flex()
                     .flex_col()
                     .gap(px(6.))

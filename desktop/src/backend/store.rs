@@ -66,6 +66,43 @@ pub fn login_profile_dir() -> PathBuf {
     data_dir().join("login-profile")
 }
 
+/// 桌面端界面偏好（事件筛选等），持久化到 `data/desktop-ui.json`
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct UiSettings {
+    #[serde(default)]
+    pub type_checked: Vec<bool>,
+    #[serde(default)]
+    pub include_hidden: bool,
+    #[serde(default)]
+    pub min_pay: String,
+    #[serde(default)]
+    pub min_fans: String,
+    #[serde(default)]
+    pub min_diamond: String,
+}
+
+pub fn ui_settings_file() -> PathBuf {
+    data_dir().join("desktop-ui.json")
+}
+
+pub fn load_ui_settings() -> Option<UiSettings> {
+    let text = fs::read_to_string(ui_settings_file()).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn save_ui_settings(settings: &UiSettings) {
+    let path = ui_settings_file();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(settings) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, text).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
+}
+
 /// 解析 cookie 字符串，返回键值对与最早过期时间（毫秒）
 pub fn parse_cookie_str(raw: &str) -> (Vec<(String, String)>, Option<i64>) {
     let mut map: HashMap<String, String> = HashMap::new();
