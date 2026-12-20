@@ -663,6 +663,8 @@ pub struct DyHubApp {
 
     feed_scroll: ScrollHandle,
     feed_at_bottom: bool,
+    /// 上一帧渲染的可见事件锚点：(首条 id, 末条 id, 行数)，用于识别顶部行被挤出。
+    feed_anchor: Option<(String, String, usize)>,
     unread_events: u64,
     sidebar_scroll: ScrollHandle,
 
@@ -946,6 +948,7 @@ impl DyHubApp {
             connecting: None,
             feed_scroll: ScrollHandle::new(),
             feed_at_bottom: true,
+            feed_anchor: None,
             unread_events: 0,
             sidebar_scroll: ScrollHandle::new(),
             active_tab: ViewTab::Monitor,
@@ -2867,6 +2870,48 @@ impl DyHubApp {
     }
 
     fn render_feed(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // 未跟随底部时，若可见窗口从顶部挤出旧行（visible_limit/raw_limit 淘汰），
+        // 其余行整体上移会造成"列表自己往上滚"的跳动。用上一帧首尾锚点确认只是
+        // 顶部被挤出后，按被挤出行的高度补偿滚动偏移，让正在查看的内容停在原处。
+        let was_at_bottom = {
+            let h = &self.feed_scroll;
+            h.max_offset().y + h.offset().y <= px(1.)
+        };
+        let (compensate, new_anchor) = {
+            let visible = self.visible_events(cx);
+            let new_anchor = visible
+                .last()
+                .map(|last| (visible[0].id.clone(), last.id.clone(), visible.len()));
+            let mut compensate = px(0.);
+            if !self.feed_at_bottom && !was_at_bottom {
+                if let Some((prev_first, prev_last, prev_len)) = &self.feed_anchor {
+                    if let Some(k) = visible.iter().position(|ev| &ev.id == prev_first) {
+                        if k > 0 && k < *prev_len {
+                            let last_ix = prev_len - 1 - k;
+                            if visible
+                                .get(last_ix)
+                                .map(|ev| &ev.id == prev_last)
+                                .unwrap_or(false)
+                            {
+                                let h = &self.feed_scroll;
+                                if let (Some(top0), Some(topk)) =
+                                    (h.bounds_for_item(0), h.bounds_for_item(k))
+                                {
+                                    compensate = topk.top() - top0.top();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            (compensate, new_anchor)
+        };
+        self.feed_anchor = new_anchor;
+        if compensate > px(0.) {
+            let h = &self.feed_scroll;
+            let off = h.offset();
+            h.set_offset(point(off.x, (off.y + compensate).min(px(0.))));
+        }
         // 用真实偏移同步是否贴底（覆盖拖动滚动条等不会触发 on_scroll 的情况）。
         // 只在贴底且不处于查找定位时重新进入跟随；滚动滚轮向上时 on_scroll 已经即时退出跟随。
         let at_bottom_now = {
