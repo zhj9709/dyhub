@@ -3,6 +3,7 @@
 extern crate gpui_kit as gpui;
 
 mod backend;
+mod http_client;
 mod ui;
 
 fn main() {

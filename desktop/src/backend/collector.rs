@@ -395,12 +395,18 @@ impl Collector {
             state.progress.remove(room_id);
         }
 
-        // 恢复保留态房间 / 重置进度
+        // 保留 saved 记录直到会话真正创建，避免连接过程中房间从列表里消失；
+        // 进度置为 launching，界面据此显示「连接中」与连接进度浮层。
         {
             let mut state = self.state.lock().unwrap();
-            if let Some(saved) = state.saved.remove(room_id) {
-                state.metas.insert(room_id.to_string(), saved.meta);
+            let saved_meta = state.saved.get(room_id).and_then(|s| s.meta.clone());
+            let has_meta = state.metas.get(room_id).map(|m| m.is_some()).unwrap_or(false);
+            if !has_meta {
+                if let Some(meta) = saved_meta {
+                    state.metas.insert(room_id.to_string(), Some(meta));
+                }
             }
+            state.errors.remove(room_id);
             state.progress.insert(
                 room_id.to_string(),
                 ConnectProgress {
@@ -410,6 +416,7 @@ impl Collector {
                 },
             );
         }
+        self.fire_status_change(room_id, "connecting", None);
 
         let cookie = self.accounts.lock().unwrap().cookie_str(account_id);
         let cookie_opt = if cookie.trim().is_empty() {
@@ -488,6 +495,7 @@ impl Collector {
                     );
                     state.room_accounts.remove(room_id);
                     drop(state);
+                    self.fire_status_change(room_id, "error", Some(&msg));
                     return Err(RoomActionError::new(format!("连接失败: {}", msg), 500));
                 }
             };
@@ -504,6 +512,13 @@ impl Collector {
 
         {
             let mut state = self.state.lock().unwrap();
+            let saved_meta = state.saved.remove(room_id).and_then(|saved| saved.meta);
+            let has_meta = state.metas.get(room_id).map(|m| m.is_some()).unwrap_or(false);
+            if !has_meta {
+                if let Some(meta) = saved_meta {
+                    state.metas.insert(room_id.to_string(), Some(meta));
+                }
+            }
             state.sessions.insert(room_id.to_string(), session.clone());
             state.progress.insert(
                 room_id.to_string(),
@@ -742,20 +757,18 @@ impl Collector {
 
     pub fn get_rooms(&self) -> Vec<RoomInfo> {
         let state = self.state.lock().unwrap();
-        let mut ids: Vec<String> = state.sessions.keys().cloned().collect();
-        ids.sort();
-        let mut rooms: Vec<RoomInfo> = ids
-            .iter()
-            .filter_map(|id| Self::room_info_from(&state, id))
+        let mut ids: Vec<String> = state
+            .sessions
+            .keys()
+            .chain(state.saved.keys())
+            .chain(state.progress.keys())
+            .cloned()
             .collect();
-        let mut saved_ids: Vec<String> = state.saved.keys().cloned().collect();
-        saved_ids.sort();
-        for id in saved_ids {
-            if let Some(info) = Self::room_info_from(&state, &id) {
-                rooms.push(info);
-            }
-        }
-        rooms
+        ids.sort();
+        ids.dedup();
+        ids.iter()
+            .filter_map(|id| Self::room_info_from(&state, id))
+            .collect()
     }
 
     fn room_info_from(state: &State, room_id: &str) -> Option<RoomInfo> {
@@ -771,7 +784,51 @@ impl Collector {
                 account_id: state.room_accounts.get(room_id).cloned(),
             });
         }
-        if let Some(saved) = state.saved.get(room_id) {
+        let saved = state.saved.get(room_id);
+        // 会话尚未创建（如浏览器正在打开直播间页面）或打开失败时，用 progress 呈现「连接中 / 连接失败」
+        if let Some(progress) = state.progress.get(room_id) {
+            let failed = progress.step == "error";
+            let status = if failed {
+                "error"
+            } else if progress.step == "live" {
+                "live"
+            } else {
+                "connecting"
+            };
+            let meta = state
+                .metas
+                .get(room_id)
+                .cloned()
+                .flatten()
+                .or_else(|| saved.and_then(|s| s.meta.clone()));
+            let error = if failed {
+                progress
+                    .detail
+                    .clone()
+                    .or_else(|| state.errors.get(room_id).cloned())
+            } else {
+                state.errors.get(room_id).cloned()
+            };
+            return Some(RoomInfo {
+                room_id: room_id.to_string(),
+                status: status.to_string(),
+                started_at: progress.ts,
+                stats: RoomStats {
+                    ws_count: 0,
+                    frame_count: 0,
+                    msg_count: saved.map(|s| s.msg_count).unwrap_or(0),
+                },
+                error,
+                meta,
+                progress: Some(progress.clone()),
+                account_id: state
+                    .room_accounts
+                    .get(room_id)
+                    .cloned()
+                    .or_else(|| saved.and_then(|s| s.account_id.clone())),
+            });
+        }
+        if let Some(saved) = saved {
             return Some(RoomInfo {
                 room_id: room_id.to_string(),
                 status: "stopped".to_string(),

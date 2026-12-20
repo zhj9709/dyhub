@@ -5,12 +5,13 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
     Sizable as _, Theme,
     checkbox::Checkbox,
     input::{Input, InputEvent, InputState},
+    scroll::{Scrollbar, ScrollbarMode},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -202,6 +203,15 @@ fn format_expiry(ms: i64) -> (String, bool) {
     }
 }
 
+struct ConnectingUi {
+    room_id: String,
+    started: Instant,
+    started_ms: i64,
+    /// None = 连接中；Some((true, _)) = 成功；Some((false, msg)) = 失败
+    done: Option<(bool, String)>,
+    dismiss_at: Option<Instant>,
+}
+
 pub struct DyHubApp {
     backend: BackendHandle,
     snapshot: Option<AppSnapshot>,
@@ -225,8 +235,11 @@ pub struct DyHubApp {
     login_account_id: Option<String>,
     login_seen_non_idle: bool,
     toast: Option<(String, String)>,
+    connecting: Option<ConnectingUi>,
 
     feed_scroll: ScrollHandle,
+    feed_at_bottom: bool,
+    unread_events: u64,
     sidebar_scroll: ScrollHandle,
     last_published: u64,
     last_rate_at: Instant,
@@ -294,9 +307,9 @@ impl DyHubApp {
 
         let ui_task = cx.spawn(async move |this, cx| {
             while let Ok(msg) = rx_ui.recv().await {
-                let _ = this.update(cx, |app, _cx| app.apply_message(msg));
+                let _ = this.update(cx, |app, cx| app.apply_message(msg, cx));
                 while let Ok(more) = rx_ui.try_recv() {
-                    let _ = this.update(cx, |app, _cx| app.apply_message(more));
+                    let _ = this.update(cx, |app, cx| app.apply_message(more, cx));
                 }
                 let _ = this.update(cx, |_app, cx| cx.notify());
             }
@@ -323,7 +336,10 @@ impl DyHubApp {
             login_account_id: None,
             login_seen_non_idle: false,
             toast: None,
+            connecting: None,
             feed_scroll: ScrollHandle::new(),
+            feed_at_bottom: true,
+            unread_events: 0,
             sidebar_scroll: ScrollHandle::new(),
             last_published: 0,
             last_rate_at: Instant::now(),
@@ -333,6 +349,24 @@ impl DyHubApp {
         }
     }
 
+    fn start_connect(&mut self, raw: String, account_id: Option<String>, cx: &mut Context<Self>) {
+        let normalized = crate::backend::types::normalize_room_id_input(&raw);
+        if normalized.is_empty() {
+            self.toast = Some(("error".into(), "房间号必须为数字（也可直接粘贴直播间链接）".into()));
+            cx.notify();
+            return;
+        }
+        self.connecting = Some(ConnectingUi {
+            room_id: normalized,
+            started: Instant::now(),
+            started_ms: now_ms(),
+            done: None,
+            dismiss_at: None,
+        });
+        self.backend.connect_room(raw, account_id);
+        cx.notify();
+    }
+
     fn submit_connect(&mut self, raw: String, window: &mut Window, cx: &mut Context<Self>) {
         let raw = raw.trim().to_string();
         if raw.is_empty() {
@@ -340,8 +374,7 @@ impl DyHubApp {
             cx.notify();
             return;
         }
-        self.backend
-            .connect_room(raw, self.connect_account_id.clone());
+        self.start_connect(raw, self.connect_account_id.clone(), cx);
         self.room_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
@@ -363,7 +396,7 @@ impl DyHubApp {
         cx.notify();
     }
 
-    fn apply_message(&mut self, msg: UiMessage) {
+    fn apply_message(&mut self, msg: UiMessage, cx: &mut Context<Self>) {
         match msg {
             UiMessage::Snapshot(snap) => {
                 let now = Instant::now();
@@ -406,18 +439,90 @@ impl DyHubApp {
                         self.cookie_target = None;
                     }
                 }
+                let snap_for_conn = snap.clone();
                 self.snapshot = Some(snap);
+                self.update_connecting(&snap_for_conn);
             }
             UiMessage::Event(ev) => {
+                let visible = {
+                    let filter = self.ui_filter(cx);
+                    let any_type = filter
+                        .types
+                        .as_ref()
+                        .map(|t| !t.is_empty())
+                        .unwrap_or(true);
+                    any_type && filter.matches(&ev)
+                };
                 self.events.push_back(ev);
                 while self.events.len() > 800 {
                     self.events.pop_front();
                 }
-                self.feed_scroll.scroll_to_bottom();
+                if self.feed_at_bottom {
+                    self.feed_scroll.scroll_to_bottom();
+                } else if visible {
+                    self.unread_events += 1;
+                }
             }
             UiMessage::Toast { kind, text } => {
+                if kind == "error" {
+                    if let Some(c) = self.connecting.as_mut() {
+                        if c.done.is_none()
+                            && (text.contains("房间")
+                                || text.contains("连接")
+                                || text.contains("账号"))
+                        {
+                            c.done = Some((false, text.clone()));
+                            c.dismiss_at = Some(Instant::now() + Duration::from_millis(3500));
+                        }
+                    }
+                }
                 self.toast = Some((kind, text));
             }
+        }
+    }
+
+    fn update_connecting(&mut self, snap: &AppSnapshot) {
+        let Some(c) = self.connecting.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(at) = c.dismiss_at {
+            if now >= at {
+                self.connecting = None;
+            }
+            return;
+        }
+        let Some(room) = snap.rooms.iter().find(|r| r.room_id == c.room_id) else {
+            if now.duration_since(c.started) > Duration::from_secs(45) {
+                c.done = Some((false, "连接超时（45s）：直播间可能未开播或网络异常".into()));
+                c.dismiss_at = Some(now + Duration::from_millis(3000));
+            }
+            return;
+        };
+        let progress = room.progress.as_ref();
+        let fresh = progress
+            .map(|p| p.ts >= c.started_ms - 1000)
+            .unwrap_or(false);
+        let live = room.status == "live" || progress.map(|p| p.step == "live").unwrap_or(false);
+        if live {
+            c.done = Some((true, String::new()));
+            c.dismiss_at = Some(now + Duration::from_millis(1200));
+            return;
+        }
+        let failed = fresh && (room.status == "error" || progress.map(|p| p.step == "error").unwrap_or(false));
+        if failed {
+            let msg = room
+                .error
+                .clone()
+                .or_else(|| progress.and_then(|p| p.detail.clone()))
+                .unwrap_or_else(|| "连接失败，请稍后重试".to_string());
+            c.done = Some((false, msg));
+            c.dismiss_at = Some(now + Duration::from_millis(3500));
+            return;
+        }
+        if now.duration_since(c.started) > Duration::from_secs(45) {
+            c.done = Some((false, "连接超时（45s）：直播间可能未开播或网络异常".into()));
+            c.dismiss_at = Some(now + Duration::from_millis(3000));
         }
     }
 
@@ -575,6 +680,38 @@ impl DyHubApp {
             .child(initial.to_string())
     }
 
+    fn avatar_image(&self, url: Option<&str>, initial: char, size: f32) -> AnyElement {
+        let url = url.map(str::trim).filter(|u| !u.is_empty());
+        match url {
+            Some(u) => {
+                let src: SharedString = u.to_string().into();
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .w(px(size))
+                    .h(px(size))
+                    .child(
+                        self.avatar_circle(initial, size)
+                            .absolute()
+                            .top_0()
+                            .left_0(),
+                    )
+                    .child(
+                        img(src)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w(px(size))
+                            .h(px(size))
+                            .rounded(px(size / 2.))
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .into_any_element()
+            }
+            None => self.avatar_circle(initial, size).into_any_element(),
+        }
+    }
+
     fn status_pill(&self, text: &str, bg: u32, fg: u32) -> AnyElement {
         div()
             .px(px(8.))
@@ -725,20 +862,33 @@ impl DyHubApp {
         children.push(self.render_filters(cx));
         children.push(self.render_view_rooms(cx));
         div()
-            .id("sidebar")
             .w(px(320.))
             .flex_shrink_0()
             .h_full()
+            .relative()
             .flex()
-            .flex_col()
-            .gap_4()
-            .p_4()
             .bg(rgb(CARD))
             .border_r_1()
             .border_color(rgb(BORDER))
-            .overflow_y_scroll()
-            .track_scroll(&self.sidebar_scroll)
-            .children(children)
+            .child(
+                div()
+                    .id("sidebar")
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_4()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .children(children),
+            )
+            .child(
+                Scrollbar::vertical(&self.sidebar_scroll)
+                    .id("sidebar-scrollbar")
+                    .mode(ScrollbarMode::Always)
+                    .viewport_from_layout(),
+            )
             .into_any_element()
     }
 
@@ -1215,6 +1365,11 @@ impl DyHubApp {
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "未知主播".to_string());
             let initial = nick.chars().next().unwrap_or('?');
+            let avatar_url = room
+                .meta
+                .as_ref()
+                .map(|m| m.avatar.trim().to_string())
+                .filter(|a| !a.is_empty());
             let meta_title = room
                 .meta
                 .as_ref()
@@ -1254,7 +1409,7 @@ impl DyHubApp {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(self.avatar_circle(initial, 32.))
+                        .child(self.avatar_image(avatar_url.as_deref(), initial, 32.))
                         .child(
                             div()
                                 .flex_1()
@@ -1322,7 +1477,7 @@ impl DyHubApp {
                     self.card_btn(format!("room-start-{}", room.room_id), "连接", BtnKind::Primary)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.backend.connect_room(rid.clone(), acc.clone());
+                            this.start_connect(rid.clone(), acc.clone(), cx);
                             cx.notify();
                         })),
                 );
@@ -1336,7 +1491,7 @@ impl DyHubApp {
                     self.card_btn(format!("room-retry-{}", room.room_id), "重连", BtnKind::Primary)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.backend.connect_room(rid.clone(), acc.clone());
+                            this.start_connect(rid.clone(), acc.clone(), cx);
                             cx.notify();
                         })),
                 );
@@ -1635,7 +1790,7 @@ impl DyHubApp {
             };
             let initial = nick.chars().next().unwrap_or('?');
             row = row
-                .child(self.avatar_circle(initial, 26.))
+                .child(self.avatar_image(user.avatar.as_deref(), initial, 26.))
                 .child(
                     div()
                         .flex_shrink_0()
@@ -1734,10 +1889,16 @@ impl DyHubApp {
         } else {
             rows
         };
+        let overlay_btn = if !self.feed_at_bottom {
+            Some(self.render_to_bottom(cx))
+        } else {
+            None
+        };
         div()
             .flex_1()
             .h_full()
             .min_w(px(0.))
+            .relative()
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1749,13 +1910,304 @@ impl DyHubApp {
                     .w_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.feed_scroll)
+                    .on_scroll(cx.listener(|this, _, _, cx| {
+                        let at_bottom = {
+                            let h = &this.feed_scroll;
+                            h.max_offset().y + h.offset().y <= px(32.)
+                        };
+                        this.feed_at_bottom = at_bottom;
+                        if at_bottom {
+                            this.unread_events = 0;
+                        }
+                        cx.notify();
+                    }))
                     .p_4()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
                     .children(content),
             )
+            .child(
+                Scrollbar::vertical(&self.feed_scroll)
+                    .id("feed-scrollbar")
+                    .mode(ScrollbarMode::Always)
+                    .viewport_from_layout(),
+            )
+            .when_some(overlay_btn, |el, btn| el.child(btn))
             .into_any_element()
+    }
+
+    fn render_to_bottom(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut btn = div()
+            .id("to-bottom")
+            .absolute()
+            .right(px(20.))
+            .bottom(px(20.))
+            .w(px(38.))
+            .h(px(38.))
+            .rounded(px(19.))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(CARD))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_color(rgb(ACCENT_DARK))
+            .text_size(px(18.))
+            .hover(|s| s.bg(rgb(0xF7F7F5)))
+            .child("↓")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.feed_at_bottom = true;
+                this.unread_events = 0;
+                this.feed_scroll.scroll_to_bottom();
+                cx.notify();
+            }));
+        if self.unread_events > 0 {
+            let txt = if self.unread_events > 99 {
+                "99+".to_string()
+            } else {
+                self.unread_events.to_string()
+            };
+            btn = btn.child(
+                div()
+                    .absolute()
+                    .top(px(-6.))
+                    .right(px(-6.))
+                    .min_w(px(19.))
+                    .h(px(19.))
+                    .px(px(4.))
+                    .rounded(px(10.))
+                    .bg(rgb(0xD9534F))
+                    .text_color(rgb(0xFFFFFF))
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::BOLD)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(txt),
+            );
+        }
+        btn.into_any_element()
+    }
+
+    fn render_connecting_overlay(&self) -> Option<AnyElement> {
+        let c = self.connecting.as_ref()?;
+        let progress_step = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.rooms.iter().find(|r| r.room_id == c.room_id))
+            .and_then(|r| r.progress.as_ref())
+            .map(|p| p.step.as_str())
+            .unwrap_or("launching");
+        let (done, err) = match &c.done {
+            Some((true, _)) => (Some(true), None),
+            Some((false, msg)) => (Some(false), Some(msg.clone())),
+            None => (None, None),
+        };
+        let timeout = err.as_deref().map(|e| e.contains("超时")).unwrap_or(false);
+        let states: [u8; 3] = match done {
+            Some(true) => [2, 2, 2],
+            Some(false) => [2, 3, 0],
+            None => {
+                if progress_step == "listening" {
+                    [2, 1, 0]
+                } else if progress_step == "live" {
+                    [2, 2, 2]
+                } else {
+                    [1, 0, 0]
+                }
+            }
+        };
+        let spinner = ["◐", "◓", "◑", "◒"][((c.started.elapsed().as_millis() / 150) % 4) as usize];
+        let (title, note, icon, icon_color, bar_frac): (String, Option<String>, String, u32, f32) =
+            match done {
+                Some(true) => (
+                    "连接成功".into(),
+                    Some("弹幕采集已开始".into()),
+                    "✓".into(),
+                    0x2D7A4C,
+                    1.0,
+                ),
+                Some(false) => (
+                    if timeout { "连接超时" } else { "连接失败" }.into(),
+                    None,
+                    "✕".into(),
+                    0xEA6668,
+                    1.0,
+                ),
+                None => (
+                    "正在连接直播间".into(),
+                    Some(if self.snapshot.as_ref().map(|s| s.kernel.as_str()) == Some("lightweight") {
+                        "正在建立直连通道，通常需要几秒".into()
+                    } else {
+                        "浏览器内核冷启动约需 3~15 秒".into()
+                    }),
+                    spinner.into(),
+                    0x4A90B8,
+                    if progress_step == "listening" { 0.7 } else { 0.4 },
+                ),
+            };
+        let step_labels = [
+            "启动浏览器 · 打开直播间页面",
+            "订阅监听弹幕通道",
+            "连接成功，开始采集",
+        ];
+        let steps: Vec<AnyElement> = step_labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let st = states[i];
+                let (dot_bg, dot_border, dot_fg, text_color, weight, dot_text): (u32, u32, u32, u32, FontWeight, String) = match st {
+                    2 => (0xD9F0E3, 0x2D7A4C, 0x2D7A4C, MUTED, FontWeight::NORMAL, "✓".into()),
+                    3 => (0xF3DADA, 0xAA3333, 0xAA3333, DANGER_TEXT, FontWeight::NORMAL, "✕".into()),
+                    1 => (
+                        0xEEF6FB,
+                        ACCENT_DARK,
+                        ACCENT_DARK,
+                        TEXT,
+                        FontWeight::MEDIUM,
+                        spinner.to_string(),
+                    ),
+                    _ => (0xF0F0EE, BORDER, 0xF0F0EE, MUTED, FontWeight::NORMAL, String::new()),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .py(px(9.))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(20.))
+                            .h(px(20.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(rgb(dot_border))
+                            .bg(rgb(dot_bg))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.))
+                            .text_color(rgb(dot_fg))
+                            .child(dot_text),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(rgb(text_color))
+                            .font_weight(weight)
+                            .child(*label),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let card = div()
+            .relative()
+            .w(px(340.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .overflow_hidden()
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded(px(18.))
+            .pt(px(26.))
+            .pb(px(22.))
+            .px(px(24.))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(3.))
+                    .bg(rgba(0x4A90B826))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(bar_frac))
+                            .bg(rgb(ACCENT_DARK)),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(52.))
+                    .h(px(52.))
+                    .rounded(px(26.))
+                    .mb(px(12.))
+                    .bg(rgb(0xEEF6FB))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(26.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(icon_color))
+                    .child(icon),
+            )
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .mt(px(4.))
+                    .mb(px(16.))
+                    .font_family("Consolas")
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(c.room_id.clone()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .mt(px(4.))
+                    .flex()
+                    .flex_col()
+                    .children(steps),
+            )
+            .when_some(err, |el, msg| {
+                el.child(
+                    div()
+                        .mt(px(14.))
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(0xF3DADA))
+                        .bg(rgb(0xFDF0F0))
+                        .text_color(rgb(DANGER_TEXT))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .child(msg),
+                )
+            })
+            .when_some(note, |el, note| {
+                el.child(
+                    div()
+                        .mt(px(10.))
+                        .text_size(px(11.))
+                        .text_color(rgb(MUTED))
+                        .child(note),
+                )
+            });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0xF4F3EEB8))
+                .occlude()
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1820,8 +2272,10 @@ impl DyHubApp {
 
 impl Render for DyHubApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let overlay = self.render_connecting_overlay();
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(rgb(BG))
@@ -1837,6 +2291,7 @@ impl Render for DyHubApp {
                     .child(self.render_feed(cx)),
             )
             .child(self.render_footer(cx))
+            .when_some(overlay, |el, ov| el.child(ov))
     }
 }
 
@@ -1846,6 +2301,7 @@ pub fn run() -> anyhow::Result<()> {
     let rx_ui = rx.clone();
     gpui_kit::application()
         .with_assets(AppAssets)
+        .with_http_client(crate::http_client::ReqwestHttpClient::new())
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
