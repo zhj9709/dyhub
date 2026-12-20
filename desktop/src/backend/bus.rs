@@ -16,7 +16,7 @@ pub struct EventBus {
 
 impl EventBus {
     pub fn new() -> Self {
-        let (tx, _) = broadcast::channel(4096);
+        let (tx, _) = broadcast::channel(16_384);
         Self {
             tx,
             total_published: Arc::new(AtomicU64::new(0)),

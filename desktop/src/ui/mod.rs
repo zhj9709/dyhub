@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::backend::runtime::{AppSnapshot, BackendHandle, UiMessage};
-use crate::backend::store::{load_ui_settings, save_ui_settings, UiSettings};
+use crate::backend::store::{
+    load_ui_settings, load_window_settings, save_ui_settings, save_window_settings, UiSettings,
+    WindowSettings,
+};
 use crate::backend::types::{
     now_ms, parse_threshold, AccountStatus, DanmakuEvent, DanmakuEventType, EventFilter, RoomInfo,
 };
@@ -443,6 +447,127 @@ struct ConnectingUi {
     dismiss_at: Option<Instant>,
 }
 
+/// 与 Web 版一致：类型复选框全不选时视为不显示任何事件，其余条件交给 EventFilter
+fn event_visible(filter: &EventFilter, ev: &DanmakuEvent) -> bool {
+    let any_type = filter
+        .types
+        .as_ref()
+        .map(|t| !t.is_empty())
+        .unwrap_or(true);
+    any_type && filter.matches(ev)
+}
+
+fn window_settings_from_window(window: &Window) -> Option<WindowSettings> {
+    let wb = window.window_bounds();
+    let maximized = matches!(
+        wb,
+        WindowBounds::Maximized(_) | WindowBounds::Fullscreen(_)
+    );
+    let b = wb.get_bounds();
+    let x = b.origin.x.as_f32();
+    let y = b.origin.y.as_f32();
+    let width = b.size.width.as_f32();
+    let height = b.size.height.as_f32();
+    if x.is_finite()
+        && y.is_finite()
+        && width.is_finite()
+        && height.is_finite()
+        && width > 1.0
+        && height > 1.0
+    {
+        Some(WindowSettings {
+            x,
+            y,
+            width,
+            height,
+            maximized,
+        })
+    } else {
+        None
+    }
+}
+
+fn initial_window_bounds(cx: &App) -> WindowBounds {
+    const DEFAULT_W: f32 = 1360.;
+    const DEFAULT_H: f32 = 860.;
+    const MIN_W: f32 = 760.;
+    const MIN_H: f32 = 520.;
+    let default_size = size(px(DEFAULT_W), px(DEFAULT_H));
+    let Some(saved) = load_window_settings() else {
+        return WindowBounds::centered(None, default_size, cx);
+    };
+    let displays = cx.displays();
+    if displays.is_empty() {
+        let w = saved.width.max(MIN_W);
+        let h = saved.height.max(MIN_H);
+        let b = Bounds {
+            origin: point(px(saved.x), px(saved.y)),
+            size: size(px(w), px(h)),
+        };
+        return if saved.maximized {
+            WindowBounds::Maximized(b)
+        } else {
+            WindowBounds::Windowed(b)
+        };
+    }
+    // 找到与保存位置重叠面积最大的显示器
+    let mut best: Option<(f32, Bounds<Pixels>)> = None;
+    for display in &displays {
+        let db = display.bounds();
+        let dl = db.origin.x.as_f32();
+        let dt = db.origin.y.as_f32();
+        let dr = dl + db.size.width.as_f32();
+        let dbot = dt + db.size.height.as_f32();
+        let ix = (saved.x + saved.width).min(dr) - saved.x.max(dl);
+        let iy = (saved.y + saved.height).min(dbot) - saved.y.max(dt);
+        if ix > 0.0 && iy > 0.0 {
+            let area = ix * iy;
+            if best.map(|(a, _)| area > a).unwrap_or(true) {
+                best = Some((area, db));
+            }
+        }
+    }
+    if let Some((_, db)) = best {
+        let dl = db.origin.x.as_f32();
+        let dt = db.origin.y.as_f32();
+        let dw = db.size.width.as_f32().max(MIN_W);
+        let dh = db.size.height.as_f32().max(MIN_H);
+        let width = saved.width.clamp(MIN_W, dw);
+        let height = saved.height.clamp(MIN_H, dh);
+        // 保证标题栏至少露出 120x40，避免窗口被拖到屏幕边缘后找不回来
+        let x = saved.x.clamp(dl - width + 120.0, dl + dw - 120.0);
+        let y = saved.y.clamp(dt, dt + dh - 40.0);
+        let b = Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(width), px(height)),
+        };
+        return if saved.maximized {
+            WindowBounds::Maximized(b)
+        } else {
+            WindowBounds::Windowed(b)
+        };
+    }
+    // 保存的显示器已不存在：在主显示器居中，尺寸收缩到主显示器内
+    let (pw, ph) = cx
+        .primary_display()
+        .map(|d| {
+            let db = d.bounds();
+            (
+                db.size.width.as_f32().max(MIN_W),
+                db.size.height.as_f32().max(MIN_H),
+            )
+        })
+        .unwrap_or((DEFAULT_W, DEFAULT_H));
+    let width = saved.width.clamp(MIN_W, pw);
+    let height = saved.height.clamp(MIN_H, ph);
+    let centered = WindowBounds::centered(None, size(px(width), px(height)), cx);
+    if saved.maximized {
+        WindowBounds::Maximized(centered.get_bounds())
+    } else {
+        centered
+    }
+}
+
 pub struct DyHubApp {
     backend: BackendHandle,
     snapshot: Option<AppSnapshot>,
@@ -451,6 +576,9 @@ pub struct DyHubApp {
     type_checked: [bool; 8],
     include_hidden: bool,
     hovered_thresh: Option<usize>,
+    window_state: Option<WindowSettings>,
+    latest_window_state: Arc<StdMutex<Option<WindowSettings>>>,
+    _window_save_task: Option<Task<()>>,
 
     room_input: Entity<InputState>,
     account_name_input: Entity<InputState>,
@@ -498,6 +626,7 @@ impl DyHubApp {
         cx: &mut Context<Self>,
         backend: BackendHandle,
         rx_ui: async_channel::Receiver<UiMessage>,
+        latest_window_state: Arc<StdMutex<Option<WindowSettings>>>,
     ) -> Self {
         let room_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("房间号，如 708764876300")
@@ -596,6 +725,26 @@ impl DyHubApp {
             ));
         }
 
+        let initial_window_state = window_settings_from_window(window);
+        if let Some(state) = &initial_window_state {
+            if let Ok(mut guard) = latest_window_state.lock() {
+                *guard = Some(state.clone());
+            }
+        }
+        subscriptions.push(cx.observe_window_bounds(window, move |this, window, cx| {
+            let Some(state) = window_settings_from_window(window) else {
+                return;
+            };
+            if this.window_state.as_ref() == Some(&state) {
+                return;
+            }
+            this.window_state = Some(state.clone());
+            if let Ok(mut guard) = this.latest_window_state.lock() {
+                *guard = Some(state);
+            }
+            this.queue_save_window_state(cx);
+        }));
+
         let ui_task = cx.spawn(async move |this, cx| {
             while let Ok(msg) = rx_ui.recv().await {
                 let _ = this.update(cx, |app, cx| app.apply_message(msg, cx));
@@ -614,6 +763,9 @@ impl DyHubApp {
             type_checked,
             include_hidden,
             hovered_thresh: None,
+            window_state: initial_window_state,
+            latest_window_state,
+            _window_save_task: None,
             room_input,
             account_name_input,
             cookie_input,
@@ -746,18 +898,21 @@ impl DyHubApp {
                 self.update_connecting(&snap_for_conn);
             }
             UiMessage::Event(ev) => {
-                let visible = {
-                    let filter = self.ui_filter(cx);
-                    let any_type = filter
-                        .types
-                        .as_ref()
-                        .map(|t| !t.is_empty())
-                        .unwrap_or(true);
-                    any_type && filter.matches(&ev)
-                };
+                let filter = self.ui_filter(cx);
+                let visible = event_visible(&filter, &ev);
                 self.events.push_back(ev);
                 while self.events.len() > 800 {
-                    self.events.pop_front();
+                    // 与 Web 版一致：优先丢弃被当前筛选隐藏的行，避免它们挤占可见历史，
+                    // 否则筛选开启时可见弹幕会被不断到达的隐藏事件越挤越少。
+                    if let Some(pos) = self
+                        .events
+                        .iter()
+                        .position(|e| !event_visible(&filter, e))
+                    {
+                        self.events.remove(pos);
+                    } else {
+                        self.events.pop_front();
+                    }
                 }
                 // 以滚动句柄的真实偏移判断是否在底部，避免状态滞后导致误自动滚动。
                 // 阈值取 1px：GPUI 滚轮一格约 1 行（~20px），阈值过大会把刚上滚一格仍当成在底部。
@@ -869,6 +1024,20 @@ impl DyHubApp {
             min_diamond: self.min_diamond_input.read(cx).value().to_string(),
         };
         save_ui_settings(&settings);
+    }
+
+    fn queue_save_window_state(&mut self, cx: &mut Context<Self>) {
+        // 拖动 / 缩放时 bounds 变化很频繁，合并成 300ms 内的最后一次再落盘
+        self._window_save_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |this, _| {
+                if let Some(state) = &this.window_state {
+                    save_window_settings(state);
+                }
+            });
+        }));
     }
 
     fn bump_threshold(
@@ -2413,15 +2582,10 @@ impl DyHubApp {
 
     fn render_feed(&self, cx: &mut Context<Self>) -> AnyElement {
         let filter = self.ui_filter(cx);
-        let any_type = filter
-            .types
-            .as_ref()
-            .map(|t| !t.is_empty())
-            .unwrap_or(true);
         let visible: Vec<&DanmakuEvent> = self
             .events
             .iter()
-            .filter(|ev| any_type && filter.matches(ev))
+            .filter(|ev| event_visible(&filter, ev))
             .collect();
         let rows: Vec<AnyElement> = visible
             .into_iter()
@@ -3412,9 +3576,9 @@ pub fn run() -> anyhow::Result<()> {
                 theme.colors.muted_foreground = rgb(0x6B7280).into();
                 theme.colors.selection = rgb(0xA3D5E8).into();
             });
-            let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
+            let bounds = initial_window_bounds(cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(bounds),
                 titlebar: Some(TitlebarOptions {
                     title: Some("抖音弹幕中台控制台".into()),
                     appears_transparent: false,
@@ -3424,7 +3588,14 @@ pub fn run() -> anyhow::Result<()> {
             };
             // 应用退出：在 App 级注册（窗口关闭后实体可能已释放，实体级 on_app_quit 会失效）
             let backend_for_quit = backend.clone();
+            let latest_window_state = Arc::new(StdMutex::new(load_window_settings()));
+            let latest_for_quit = latest_window_state.clone();
             let quit_sub = cx.on_app_quit(move |_cx| {
+                if let Ok(guard) = latest_for_quit.lock() {
+                    if let Some(state) = guard.as_ref() {
+                        save_window_settings(state);
+                    }
+                }
                 backend_for_quit.shutdown_blocking();
                 async {}
             });
@@ -3432,6 +3603,7 @@ pub fn run() -> anyhow::Result<()> {
 
             let backend_for_window = backend.clone();
             let rx_for_window = rx_ui.clone();
+            let window_state_for_window = latest_window_state.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     DyHubApp::new(
@@ -3439,6 +3611,7 @@ pub fn run() -> anyhow::Result<()> {
                         cx,
                         backend_for_window.clone(),
                         rx_for_window.clone(),
+                        window_state_for_window.clone(),
                     )
                 })
             })

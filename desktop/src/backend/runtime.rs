@@ -191,7 +191,10 @@ impl BackendHandle {
                                         break;
                                     }
                                 }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                                    super::log(format!("[dyhub] UI 事件桥接落后，跳过 {} 条事件", n));
+                                    continue;
+                                }
                                 Err(_) => break,
                             }
                         }

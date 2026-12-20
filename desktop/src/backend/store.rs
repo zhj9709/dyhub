@@ -103,6 +103,57 @@ pub fn save_ui_settings(settings: &UiSettings) {
     }
 }
 
+/// 窗口位置 / 大小 / 最大化状态，持久化到 `data/desktop-window.json`
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WindowSettings {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+pub fn window_settings_file() -> PathBuf {
+    data_dir().join("desktop-window.json")
+}
+
+pub fn load_window_settings() -> Option<WindowSettings> {
+    let text = fs::read_to_string(window_settings_file()).ok()?;
+    let settings: WindowSettings = serde_json::from_str(&text).ok()?;
+    if settings.x.is_finite()
+        && settings.y.is_finite()
+        && settings.width.is_finite()
+        && settings.height.is_finite()
+        && settings.width > 1.0
+        && settings.height > 1.0
+    {
+        Some(settings)
+    } else {
+        None
+    }
+}
+
+pub fn save_window_settings(settings: &WindowSettings) {
+    if !(settings.x.is_finite()
+        && settings.y.is_finite()
+        && settings.width.is_finite()
+        && settings.height.is_finite())
+    {
+        return;
+    }
+    let path = window_settings_file();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(settings) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, text).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
+}
+
 /// 解析 cookie 字符串，返回键值对与最早过期时间（毫秒）
 pub fn parse_cookie_str(raw: &str) -> (Vec<(String, String)>, Option<i64>) {
     let mut map: HashMap<String, String> = HashMap::new();
