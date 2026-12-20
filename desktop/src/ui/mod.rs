@@ -471,6 +471,48 @@ fn event_visible(filter: &EventFilter, ev: &DanmakuEvent) -> bool {
     any_type && filter.matches(ev)
 }
 
+/// Ctrl+F 查找：needle 需已转小写，匹配事件行里可见/可搜索的文本
+fn event_matches_query(ev: &DanmakuEvent, needle: &str) -> bool {
+    let hit = |s: &str| !s.is_empty() && s.to_lowercase().contains(needle);
+    if hit(&ev.room_id) || hit(ev.kind.as_str()) || hit(ev.kind.label()) {
+        return true;
+    }
+    if let Some(u) = &ev.user {
+        if hit(&u.nickname) || hit(&u.id) {
+            return true;
+        }
+        if let Some(fans) = &u.fans_club {
+            if hit(&fans.name) {
+                return true;
+            }
+        }
+        if let Some(badges) = &u.badges {
+            if badges.iter().any(|b| hit(b)) {
+                return true;
+            }
+        }
+    }
+    for key in ["content", "giftName", "method"] {
+        if let Some(s) = ev.data.get(key).and_then(|v| v.as_str()) {
+            if hit(s) {
+                return true;
+            }
+        }
+    }
+    if let Some(parts) = ev.data.get("parts").and_then(|v| v.as_array()) {
+        for p in parts {
+            for key in ["text", "name"] {
+                if let Some(s) = p.get(key).and_then(|v| v.as_str()) {
+                    if hit(s) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    hit(&crate::backend::normalizer::summarize_event(ev))
+}
+
 fn window_settings_from_window(window: &Window) -> Option<WindowSettings> {
     let wb = window.window_bounds();
     let maximized = matches!(
@@ -604,6 +646,10 @@ pub struct DyHubApp {
     min_diamond_input: Entity<InputState>,
     raw_limit_input: Entity<InputState>,
     visible_limit_input: Entity<InputState>,
+    find_input: Entity<InputState>,
+    find_open: bool,
+    find_query: String,
+    find_current: usize,
 
     creating_account: bool,
     cookie_target: Option<String>,
@@ -701,6 +747,9 @@ impl DyHubApp {
                 .placeholder("800")
                 .default_value(visible_limit.to_string())
         });
+        let find_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("在事件流中查找…")
+        });
 
         let test_types_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -786,6 +835,50 @@ impl DyHubApp {
                 }
             },
         ));
+        subscriptions.push(cx.subscribe_in(
+            &find_input,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.find_query = state.read(cx).value().to_string();
+                    this.on_find_query_changed(cx);
+                }
+                InputEvent::PressEnter { shift, .. } => {
+                    this.find_step(if *shift { -1 } else { 1 }, window, cx);
+                }
+                _ => {}
+            },
+        ));
+
+        // 全局拦截 Ctrl+F / Esc：即使焦点在输入框里（Input 自身也绑定了 ctrl-f）也优先打开/关闭查找栏
+        let find_weak = cx.weak_entity();
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            let key = &event.keystroke;
+            let mods = key.modifiers;
+            let is_ctrl_f = mods.control
+                && !mods.alt
+                && !mods.platform
+                && key.key.eq_ignore_ascii_case("f");
+            if is_ctrl_f {
+                cx.stop_propagation();
+                let _ = find_weak.update(cx, |this, cx| this.open_find(window, cx));
+                return;
+            }
+            let is_escape = !mods.control
+                && !mods.alt
+                && !mods.platform
+                && key.key.eq_ignore_ascii_case("escape");
+            if is_escape {
+                let open = find_weak
+                    .upgrade()
+                    .map(|e| e.read(cx).find_open)
+                    .unwrap_or(false);
+                if open {
+                    cx.stop_propagation();
+                    let _ = find_weak.update(cx, |this, cx| this.close_find(window, cx));
+                }
+            }
+        }));
 
         let initial_window_state = window_settings_from_window(window);
         if let Some(state) = &initial_window_state {
@@ -838,6 +931,10 @@ impl DyHubApp {
             min_diamond_input,
             raw_limit_input,
             visible_limit_input,
+            find_input,
+            find_open: false,
+            find_query: String::new(),
+            find_current: 0,
             creating_account: false,
             cookie_target: None,
             connect_account_id: None,
@@ -1147,6 +1244,78 @@ impl DyHubApp {
             min_gift_diamond: parse_input(&self.min_diamond_input),
             exclude_hidden_level: !self.include_hidden,
         }
+    }
+
+    fn visible_events<'a>(&'a self, cx: &App) -> Vec<&'a DanmakuEvent> {
+        let filter = self.ui_filter(cx);
+        let mut visible: Vec<&DanmakuEvent> = self
+            .events
+            .iter()
+            .filter(|ev| event_visible(&filter, ev))
+            .collect();
+        // 过滤后只保留最新的 visible_limit 条（默认 800）
+        if visible.len() > self.visible_limit {
+            let skip = visible.len() - self.visible_limit;
+            visible.drain(..skip);
+        }
+        visible
+    }
+
+    fn find_match_rows(&self, cx: &App) -> Vec<usize> {
+        let needle = self.find_query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        self.visible_events(cx)
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, ev)| event_matches_query(ev, &needle).then_some(ix))
+            .collect()
+    }
+
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_tab = ViewTab::Monitor;
+        self.find_open = true;
+        self.find_input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = false;
+        self.find_current = 0;
+        window.blur(cx);
+        cx.notify();
+    }
+
+    fn on_find_query_changed(&mut self, cx: &mut Context<Self>) {
+        self.find_current = 0;
+        if self.find_open {
+            let matches = self.find_match_rows(cx);
+            if let Some(&row) = matches.first() {
+                self.feed_scroll.scroll_to_item(row);
+            }
+        }
+        cx.notify();
+    }
+
+    fn find_step(&mut self, delta: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let matches = self.find_match_rows(cx);
+        if matches.is_empty() {
+            self.find_current = 0;
+        } else {
+            let len = matches.len() as i64;
+            let cur = self.find_current.min(matches.len() - 1) as i64;
+            let next = (cur + delta).rem_euclid(len) as usize;
+            self.find_current = next;
+            self.feed_scroll.scroll_to_item(matches[next]);
+        }
+        if self.find_open {
+            self.find_input.update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
     }
 
     // ------------------------------------------------------------ 可复用样式组件
@@ -2582,7 +2751,17 @@ impl DyHubApp {
 
     // ------------------------------------------------------------ 右侧事件流
 
-    fn render_event_row(&self, ev: &DanmakuEvent, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_event_row(
+        &self,
+        ev: &DanmakuEvent,
+        find_match: Option<bool>,
+        _cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (row_bg, row_border) = match find_match {
+            Some(true) => (0xFFE066, 0xE0A800),
+            Some(false) => (0xFFF7CC, 0xF0D889),
+            None => (CARD, BORDER),
+        };
         let tag = div()
             .flex_shrink_0()
             .px(px(8.))
@@ -2597,9 +2776,9 @@ impl DyHubApp {
             .flex()
             .items_center()
             .gap(px(10.))
-            .bg(rgb(CARD))
+            .bg(rgb(row_bg))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(row_border))
             .rounded(px(10.))
             .px(px(12.))
             .py(px(8.))
@@ -2686,22 +2865,48 @@ impl DyHubApp {
     }
 
     fn render_feed(&self, cx: &mut Context<Self>) -> AnyElement {
-        let filter = self.ui_filter(cx);
-        let mut visible: Vec<&DanmakuEvent> = self
-            .events
-            .iter()
-            .filter(|ev| event_visible(&filter, ev))
-            .collect();
-        // 过滤后只保留最新的 visible_limit 条（默认 800）
-        if visible.len() > self.visible_limit {
-            let skip = visible.len() - self.visible_limit;
-            visible.drain(..skip);
+        let visible = self.visible_events(cx);
+        let find_matches = if self.find_open && !self.find_query.trim().is_empty() {
+            self.find_match_rows(cx)
+        } else {
+            Vec::new()
+        };
+        let current_match = if find_matches.is_empty() {
+            None
+        } else {
+            Some(self.find_current.min(find_matches.len() - 1))
+        };
+        let mut row_marks = vec![0u8; visible.len()];
+        for &r in &find_matches {
+            if r < row_marks.len() {
+                row_marks[r] = 1;
+            }
+        }
+        if let Some(pos) = current_match {
+            if let Some(&r) = find_matches.get(pos) {
+                if r < row_marks.len() {
+                    row_marks[r] = 2;
+                }
+            }
         }
         let rows: Vec<AnyElement> = visible
-            .into_iter()
-            .map(|ev| self.render_event_row(ev, cx))
+            .iter()
+            .enumerate()
+            .map(|(ix, ev)| {
+                let mark = match row_marks[ix] {
+                    2 => Some(true),
+                    1 => Some(false),
+                    _ => None,
+                };
+                self.render_event_row(ev, mark, cx)
+            })
             .collect();
         let content = if rows.is_empty() {
+            let empty_text = if self.find_open && !self.find_query.trim().is_empty() {
+                "当前事件流中没有匹配的事件。"
+            } else {
+                "暂无事件。连接直播间后，实时弹幕将显示在这里。"
+            };
             vec![
                 div()
                     .w_full()
@@ -2710,7 +2915,7 @@ impl DyHubApp {
                     .p(px(40.))
                     .text_size(px(13.))
                     .text_color(rgb(MUTED))
-                    .child("暂无事件。连接直播间后，实时弹幕将显示在这里。")
+                    .child(empty_text)
                     .into_any_element(),
             ]
         } else {
@@ -2718,6 +2923,11 @@ impl DyHubApp {
         };
         let overlay_btn = if !self.feed_at_bottom {
             Some(self.render_to_bottom(cx))
+        } else {
+            None
+        };
+        let find_bar = if self.find_open {
+            Some(self.render_find_bar(cx))
         } else {
             None
         };
@@ -2769,6 +2979,128 @@ impl DyHubApp {
                     .viewport_from_layout(),
             )
             .when_some(overlay_btn, |el, btn| el.child(btn))
+            .when_some(find_bar, |el, bar| el.child(bar))
+            .into_any_element()
+    }
+
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let matches = if self.find_query.trim().is_empty() {
+            Vec::new()
+        } else {
+            self.find_match_rows(cx)
+        };
+        let total = matches.len();
+        let current = if total == 0 {
+            0
+        } else {
+            self.find_current.min(total - 1)
+        };
+        let query_empty = self.find_query.trim().is_empty();
+        let count_text = if query_empty {
+            String::new()
+        } else if total == 0 {
+            "无结果".to_string()
+        } else {
+            format!("{} / {}", current + 1, total)
+        };
+        let count_color = if !query_empty && total == 0 {
+            DANGER_TEXT
+        } else {
+            MUTED
+        };
+        let has_matches = total > 0;
+        let nav_btn = |id: &'static str, icon: &'static str, delta: i64, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(24.))
+                .h(px(24.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(GHOST_BG)))
+                .opacity(if has_matches { 1.0 } else { 0.35 })
+                .child(
+                    svg()
+                        .path(icon)
+                        .w(px(9.))
+                        .h(px(6.))
+                        .text_color(rgb(MUTED)),
+                )
+                .when(has_matches, |el| {
+                    el.on_click(cx.listener(move |this, _, window, cx| {
+                        this.find_step(delta, window, cx);
+                    }))
+                })
+        };
+        div()
+            .id("find-bar")
+            .absolute()
+            .top(px(12.))
+            .right(px(40.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(6.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(CARD))
+            .shadow(vec![BoxShadow::new(
+                px(0.),
+                px(4.),
+                hsla(0., 0., 0., 0.16),
+            )
+            .blur_radius(px(14.))])
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(230.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(8.))
+                    .bg(rgb(FILTER_BG))
+                    .child(
+                        Input::new(&self.find_input)
+                            .appearance(false)
+                            .cleanable(false)
+                            .small()
+                            .w(px(214.)),
+                    ),
+            )
+            .when(!query_empty, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .min_w(px(46.))
+                        .text_size(px(12.))
+                        .text_color(rgb(count_color))
+                        .child(count_text.clone()),
+                )
+            })
+            .child(nav_btn("find-prev", "spinner-up.svg", -1, cx))
+            .child(nav_btn("find-next", "spinner-down.svg", 1, cx))
+            .child(
+                div()
+                    .id("find-close")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(24.))
+                    .h(px(24.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(GHOST_BG)))
+                    .text_color(rgb(MUTED))
+                    .text_size(px(16.))
+                    .child("×")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_find(window, cx);
+                    })),
+            )
             .into_any_element()
     }
 
