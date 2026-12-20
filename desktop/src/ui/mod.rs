@@ -58,6 +58,12 @@ impl AssetSource for AppAssets {
         if path == "arrow-down.svg" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/arrow-down.svg"))));
         }
+        if path == "spinner-up.svg" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/spinner-up.svg"))));
+        }
+        if path == "spinner-down.svg" {
+            return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/spinner-down.svg"))));
+        }
         gpui_kit::assets::Assets.load(path)
     }
 
@@ -71,6 +77,12 @@ impl AssetSource for AppAssets {
         }
         if "arrow-down.svg".starts_with(path) {
             list.push("arrow-down.svg".into());
+        }
+        if "spinner-up.svg".starts_with(path) {
+            list.push("spinner-up.svg".into());
+        }
+        if "spinner-down.svg".starts_with(path) {
+            list.push("spinner-down.svg".into());
         }
         Ok(list)
     }
@@ -438,6 +450,7 @@ pub struct DyHubApp {
     room_filter: Option<String>,
     type_checked: [bool; 8],
     include_hidden: bool,
+    hovered_thresh: Option<usize>,
 
     room_input: Entity<InputState>,
     account_name_input: Entity<InputState>,
@@ -600,6 +613,7 @@ impl DyHubApp {
             room_filter: None,
             type_checked,
             include_hidden,
+            hovered_thresh: None,
             room_input,
             account_name_input,
             cookie_input,
@@ -2039,77 +2053,110 @@ impl DyHubApp {
             .items_center()
             .flex_wrap()
             .gap(px(6.));
-        let pills: [(&str, &Entity<InputState>, &str, usize); 3] = [
-            ("财富 ≥", &self.min_pay_input, "", 0),
-            ("粉丝团 ≥", &self.min_fans_input, "", 1),
-            ("礼物 ≥", &self.min_diamond_input, "钻", 2),
+        let pills: [(&str, &Entity<InputState>, &str, usize, &str, f32); 3] = [
+            ("财富 ≥", &self.min_pay_input, "", 0, "thresh-pay", 40.),
+            ("粉丝团 ≥", &self.min_fans_input, "", 1, "thresh-fans", 40.),
+            ("礼物 ≥", &self.min_diamond_input, "钻", 2, "thresh-diamond", 58.),
         ];
-        for (label, input, suffix, which) in pills {
-            let step_btn = |id: &'static str, text: &'static str, delta: i64, cx: &mut Context<Self>| {
+        for (label, input, suffix, which, group, width) in pills {
+            let spin_btn = |id: &'static str, icon: &'static str, delta: i64, cx: &mut Context<Self>| {
                 div()
                     .id(id)
-                    .w(px(16.))
-                    .h(px(16.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(CARD))
+                    .flex_1()
+                    .w_full()
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
-                    .hover(|s| s.bg(rgb(GHOST_BG)).text_color(rgb(TEXT)))
-                    .child(text)
+                    .text_color(rgb(0x808080))
+                    .hover(|s| s.bg(rgb(0xD9D9D9)).text_color(rgb(0x333333)))
+                    .child(
+                        svg()
+                            .path(icon)
+                            .w(px(8.))
+                            .h(px(5.))
+                            .text_color(rgb(0x808080)),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.bump_threshold(which, delta, window, cx);
                     }))
             };
-            let minus = step_btn(
-                match which {
-                    0 => "thresh-pay-minus",
-                    1 => "thresh-fans-minus",
-                    _ => "thresh-diamond-minus",
-                },
-                "-",
-                -1,
-                cx,
-            );
-            let plus = step_btn(
-                match which {
-                    0 => "thresh-pay-plus",
-                    1 => "thresh-fans-plus",
-                    _ => "thresh-diamond-plus",
-                },
-                "+",
-                1,
-                cx,
-            );
-            let mut pill = div()
+            let (up_id, down_id, up_icon, down_icon) = match which {
+                0 => (
+                    "thresh-pay-up",
+                    "thresh-pay-down",
+                    "spinner-up.svg",
+                    "spinner-down.svg",
+                ),
+                1 => (
+                    "thresh-fans-up",
+                    "thresh-fans-down",
+                    "spinner-up.svg",
+                    "spinner-down.svg",
+                ),
+                _ => (
+                    "thresh-diamond-up",
+                    "thresh-diamond-down",
+                    "spinner-up.svg",
+                    "spinner-down.svg",
+                ),
+            };
+            let up = spin_btn(up_id, up_icon, 1, cx);
+            let down = spin_btn(down_id, down_icon, -1, cx);
+            let spinner = div()
+                .id(format!("{}-spinner", group))
+                .absolute()
+                .right(px(0.))
+                .top(px(0.))
+                .bottom(px(0.))
+                .w(px(14.))
+                .flex()
+                .flex_col()
+                .opacity(if self.hovered_thresh == Some(which) {
+                    1.0
+                } else {
+                    0.0
+                })
+                .child(up)
+                .child(down);
+            let number_box = div()
+                .id(format!("{}-box", group))
+                .relative()
                 .flex()
                 .items_center()
-                .gap(px(3.))
-                .bg(rgb(FILTER_BG))
-                .rounded(px(20.))
-                .pl(px(10.))
-                .pr(px(6.))
-                .py(px(4.))
-                .text_size(px(12.))
-                .text_color(rgb(TEXT))
-                .child(label.to_string())
+                .w(px(width))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.hovered_thresh = Some(which);
+                    } else if this.hovered_thresh == Some(which) {
+                        this.hovered_thresh = None;
+                    }
+                    cx.notify();
+                }))
                 .child(
                     Input::new(input)
                         .appearance(false)
                         .cleanable(false)
                         .small()
                         .text_align(TextAlign::Center)
-                        .w(px(36.)),
-                );
+                        .w(px(width)),
+                )
+                .child(spinner);
+            let mut pill = div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .bg(rgb(FILTER_BG))
+                .rounded(px(20.))
+                .px(px(10.))
+                .py(px(4.))
+                .text_size(px(12.))
+                .text_color(rgb(TEXT))
+                .child(label.to_string())
+                .child(number_box);
             if !suffix.is_empty() {
                 pill = pill.child(suffix.to_string());
             }
-            pill = pill.child(minus).child(plus);
             lv_row = lv_row.child(pill);
         }
         lv_row = lv_row.child(
