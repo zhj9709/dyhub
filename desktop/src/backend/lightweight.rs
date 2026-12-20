@@ -226,15 +226,6 @@ impl LightweightSession {
         });
     }
 
-    fn cookie_str(&self) -> String {
-        if let Some(own) = &self.own_jar {
-            return jar_cookie_str(&own.lock().unwrap());
-        }
-        // 共享 jar：同步读取需要锁；这里用 try_lock 不太合适，由 start_internal 传入/缓存
-        // 见 shared_cookie_str（异步）。own_jar 为空时从共享 jar 读取由异步路径完成。
-        String::new()
-    }
-
     async fn shared_cookie_str(&self) -> String {
         if let Some(own) = &self.own_jar {
             return jar_cookie_str(&own.lock().unwrap());

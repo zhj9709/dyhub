@@ -333,7 +333,14 @@ impl AccountStore {
         }
         match serde_json::to_string_pretty(acc) {
             Ok(text) => {
-                if let Err(e) = fs::write(dir.join(format!("{}.json", acc.id)), text) {
+                let path = dir.join(format!("{}.json", acc.id));
+                let tmp = dir.join(format!("{}.json.tmp", acc.id));
+                if let Err(e) = fs::write(&tmp, text) {
+                    crate::backend::log(format!("[dyhub] 保存账号 {} 失败: {}", acc.id, e));
+                    return;
+                }
+                if let Err(e) = fs::rename(&tmp, &path) {
+                    let _ = fs::remove_file(&tmp);
                     crate::backend::log(format!("[dyhub] 保存账号 {} 失败: {}", acc.id, e));
                 }
             }

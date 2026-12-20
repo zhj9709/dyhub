@@ -288,6 +288,31 @@ pub struct OpenedPage {
     pub forwarder: JoinHandle<()>,
 }
 
+impl OpenedPage {
+    /// 关闭刚打开的页面并释放独立 BrowserContext（连接在插入会话前被取消时使用）
+    pub async fn close(self) {
+        self.forwarder.abort();
+        let _ = self
+            .cdp
+            .send(
+                "Target.closeTarget",
+                json!({ "targetId": self.target_id }),
+                None,
+            )
+            .await;
+        if let Some(id) = &self.context_id {
+            let _ = self
+                .cdp
+                .send(
+                    "Target.disposeBrowserContext",
+                    json!({ "browserContextId": id }),
+                    None,
+                )
+                .await;
+        }
+    }
+}
+
 async fn dispatch_mouse(cdp: &CdpClient, sid: &str, kind: &str, x: f64, y: f64) -> Result<Value> {
     cdp.send(
         "Input.dispatchMouseEvent",

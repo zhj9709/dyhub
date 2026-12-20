@@ -42,7 +42,7 @@ cargo build --release --manifest-path desktop/Cargo.toml
 | `DYHUB_CHROME` | Chrome / Chromium 可执行文件路径 | 自动探测 |
 | `DYHUB_HEADED` | `1` / `true` 时采集 Chrome 开有头模式（调试） | 无头 |
 | `DYHUB_DATA_DIR` | 数据目录（账号 `accounts/`、`rooms.json`、登录资料） | 仓库根目录 `data/`（与 Node 版兼容） |
-| `DYHUB_SIGN_DIR` | `a_bogus.js` / `sign.js` 所在目录（轻量内核） | 自动查找 `third_party/douyin-sign/` |
+| `DYHUB_SIGN_DIR` | `sign.js` 所在目录（轻量内核） | 自动查找 `third_party/douyin-sign/` |
 | `DYHUB_COOKIE` | 启动时注入默认账号的 cookie | 无 |
 | `DYHUB_CHAT_INTERVAL_MS` | 同房间两条弹幕发送最小间隔 | `3000` |
 

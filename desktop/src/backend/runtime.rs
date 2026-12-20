@@ -38,6 +38,7 @@ pub struct ServerSnapshot {
     pub url: String,
     pub uptime_sec: i64,
     pub ws_clients: u64,
+    pub subscribers: u64,
     pub total_published: u64,
     pub webhooks: usize,
     pub webhook_delivered: u64,
@@ -174,7 +175,7 @@ impl BackendHandle {
         {
             let this = self.clone();
             self.rt.spawn(async move {
-                let mut ev_rx = this.bus.subscribe();
+                let ev_rx = this.bus.subscribe();
                 let mut interval = tokio::time::interval(Duration::from_millis(300));
                 loop {
                     tokio::select! {
@@ -191,10 +192,6 @@ impl BackendHandle {
                                         break;
                                     }
                                 }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                                    super::log(format!("[dyhub] UI 事件桥接落后，跳过 {} 条事件", n));
-                                    continue;
-                                }
                                 Err(_) => break,
                             }
                         }
@@ -206,13 +203,10 @@ impl BackendHandle {
         {
             let this = self.clone();
             self.rt.spawn(async move {
-                let mut ev_rx = this.bus.subscribe();
+                let ev_rx = this.bus.subscribe();
                 loop {
                     match ev_rx.recv().await {
-                        Ok(ev) => {
-                            this.deliver_webhooks(&ev);
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Ok(ev) => this.deliver_webhooks(&ev),
                         Err(_) => break,
                     }
                 }
@@ -296,6 +290,7 @@ impl BackendHandle {
                 url,
                 uptime_sec: (now_ms() - self.started_at) / 1000,
                 ws_clients,
+                subscribers: self.bus.subscriber_count() as u64,
                 total_published: self.bus.total_published(),
                 webhooks: webhooks.len(),
                 webhook_delivered,

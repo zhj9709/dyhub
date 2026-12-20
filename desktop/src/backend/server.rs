@@ -255,7 +255,7 @@ async fn send_chat(
     if text.is_empty() {
         return fail(StatusCode::BAD_REQUEST, "text 必填");
     }
-    let mut rx = app.bus.subscribe();
+    let rx = app.bus.subscribe();
     if let Err(e) = app.collector.send_chat(&room_id, &text).await {
         return fail(status_from_code(e.status_code), format!("发送失败: {}", e.message));
     }
@@ -270,7 +270,6 @@ async fn send_chat(
                         return true;
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return false,
             }
         }
@@ -376,7 +375,7 @@ async fn remove_webhook(State(app): State<BackendHandle>, Path(id): Path<String>
 async fn stats(State(app): State<BackendHandle>) -> Response {
     let snap = app.snapshot();
     let bus_stats = json!({
-        "subscribers": 0,
+        "subscribers": snap.server.subscribers,
         "totalPublished": snap.server.total_published,
     });
     ok(json!({
@@ -428,7 +427,7 @@ async fn sse_events(
         async_channel::Receiver<Result<Bytes, Infallible>>,
     ) = async_channel::unbounded();
     let _ = tx.send(Ok(Bytes::from_static(b"retry: 3000\n\n"))).await;
-    let mut ev_rx = app.bus.subscribe();
+    let ev_rx = app.bus.subscribe();
 
     if let Some(rid) = room_id.clone() {
         let info = app.collector.get_room_info(&rid);
@@ -493,7 +492,6 @@ async fn sse_events(
                                 }
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(_) => break,
                     }
                 }
@@ -537,6 +535,7 @@ async fn ws_upgrade(
 
 enum WsOut {
     Text(String),
+    Ping,
     Close,
 }
 
@@ -551,6 +550,11 @@ async fn ws_connection(socket: WebSocket, app: BackendHandle, q: HashMap<String,
             match msg {
                 WsOut::Text(text) => {
                     if sender.send(WsMessage::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                WsOut::Ping => {
+                    if sender.send(WsMessage::Ping(Bytes::new())).await.is_err() {
                         break;
                     }
                 }
@@ -626,9 +630,10 @@ async fn ws_connection(socket: WebSocket, app: BackendHandle, q: HashMap<String,
         }
     }
 
-    let mut ev_rx = app.bus.subscribe();
+    let ev_rx = app.bus.subscribe();
     let mut idle = tokio::time::interval(Duration::from_secs(5));
     idle.tick().await;
+    let mut idle_ticks: u32 = 0;
     loop {
         if out_tx.is_closed() {
             break;
@@ -645,7 +650,6 @@ async fn ws_connection(socket: WebSocket, app: BackendHandle, q: HashMap<String,
                             }
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => break,
                 }
             }
@@ -656,7 +660,16 @@ async fn ws_connection(socket: WebSocket, app: BackendHandle, q: HashMap<String,
                     _ => {}
                 }
             }
-            _ = idle.tick() => {}
+            _ = idle.tick() => {
+                // 与 Node 版 wsServer 一致：每 20s 发一次 WebSocket Ping 保活/探测死连接
+                idle_ticks += 1;
+                if idle_ticks >= 4 {
+                    idle_ticks = 0;
+                    if out_tx.send(WsOut::Ping).is_err() {
+                        break;
+                    }
+                }
+            }
         }
     }
     drop(out_tx);

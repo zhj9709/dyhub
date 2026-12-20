@@ -1,6 +1,7 @@
 //! 采集会话管理（房间生命周期 / 账号绑定 / 房间列表持久化）
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -135,6 +136,8 @@ struct State {
     progress: HashMap<String, ConnectProgress>,
     room_accounts: HashMap<String, String>,
     last_status: HashMap<String, String>,
+    /// 进行中的连接令牌：disconnect / remove_room 会移除它，do_connect 完成异步打开后据此取消
+    connect_tokens: HashMap<String, u64>,
 }
 
 pub struct Collector {
@@ -145,6 +148,7 @@ pub struct Collector {
     dedupe: Arc<StdMutex<Deduplicator>>,
     state: StdMutex<State>,
     room_locks: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    next_connect_token: AtomicU64,
 }
 
 impl Collector {
@@ -168,8 +172,10 @@ impl Collector {
                 progress: HashMap::new(),
                 room_accounts: HashMap::new(),
                 last_status: HashMap::new(),
+                connect_tokens: HashMap::new(),
             }),
             room_locks: StdMutex::new(HashMap::new()),
+            next_connect_token: AtomicU64::new(1),
         });
         collector.restore_rooms();
         collector
@@ -233,7 +239,7 @@ impl Collector {
                         .cloned()
                         .or_else(|| saved.account_id.clone()),
                     meta: saved.meta.clone(),
-                    updated_at: now,
+                    updated_at: saved.stopped_at,
                 });
             }
             records
@@ -365,19 +371,42 @@ impl Collector {
                 .ok_or_else(|| RoomActionError::new("房间未连接", 404));
         }
 
+        let token = self.next_connect_token.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut state = self.state.lock().unwrap();
+            state
+                .connect_tokens
+                .insert(room_id.to_string(), token);
+            state
+                .room_accounts
+                .insert(room_id.to_string(), account_id.clone());
+        }
+
+        let result = self.do_connect(room_id, &account_id, token).await;
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.connect_tokens.get(room_id).copied() == Some(token) {
+                state.connect_tokens.remove(room_id);
+            }
+        }
+        result
+    }
+
+    fn connect_is_current(&self, room_id: &str, token: u64) -> bool {
         self.state
             .lock()
             .unwrap()
-            .room_accounts
-            .insert(room_id.to_string(), account_id.clone());
-
-        self.do_connect(room_id, &account_id).await
+            .connect_tokens
+            .get(room_id)
+            .copied()
+            == Some(token)
     }
 
     async fn do_connect(
         self: &Arc<Self>,
         room_id: &str,
         account_id: &str,
+        token: u64,
     ) -> Result<RoomInfo, RoomActionError> {
         // 旧会话（closed / error）清理
         let stale = self.state.lock().unwrap().sessions.get(room_id).cloned();
@@ -393,6 +422,10 @@ impl Collector {
             let mut state = self.state.lock().unwrap();
             state.errors.remove(room_id);
             state.progress.remove(room_id);
+        }
+
+        if !self.connect_is_current(room_id, token) {
+            return Err(RoomActionError::new("连接已取消", 409));
         }
 
         // 保留 saved 记录直到会话真正创建，避免连接过程中房间从列表里消失；
@@ -470,9 +503,7 @@ impl Collector {
 
         let session: Arc<SessionHandle> = if self.kernel == "lightweight" {
             let light = LightweightSession::new(room_id.to_string(), cookie_opt.clone(), callbacks);
-            let handle = Arc::new(SessionHandle::Light(light));
-            handle.start();
-            handle
+            Arc::new(SessionHandle::Light(light))
         } else {
             let url = format!("https://live.douyin.com/{}", room_id);
             let page = match self
@@ -482,6 +513,10 @@ impl Collector {
             {
                 Ok(page) => page,
                 Err(e) => {
+                    // 打开期间已被 disconnect / remove_room：不要写回错误态或复活房间
+                    if !self.connect_is_current(room_id, token) {
+                        return Err(RoomActionError::new("连接已取消", 409));
+                    }
                     let msg = format!("{:?}", e);
                     let mut state = self.state.lock().unwrap();
                     state.errors.insert(room_id.to_string(), msg.clone());
@@ -499,6 +534,11 @@ impl Collector {
                     return Err(RoomActionError::new(format!("连接失败: {}", msg), 500));
                 }
             };
+            // 页面打开期间用户点了断开/删除：直接关掉刚打开的页面，不插入会话
+            if !self.connect_is_current(room_id, token) {
+                page.close().await;
+                return Err(RoomActionError::new("连接已取消", 409));
+            }
             {
                 let mut state = self.state.lock().unwrap();
                 if let Some(progress) = state.progress.get_mut(room_id) {
@@ -510,25 +550,35 @@ impl Collector {
             Arc::new(SessionHandle::Browser(sess))
         };
 
-        {
+        let installed = {
             let mut state = self.state.lock().unwrap();
-            let saved_meta = state.saved.remove(room_id).and_then(|saved| saved.meta);
-            let has_meta = state.metas.get(room_id).map(|m| m.is_some()).unwrap_or(false);
-            if !has_meta {
-                if let Some(meta) = saved_meta {
-                    state.metas.insert(room_id.to_string(), Some(meta));
+            if state.connect_tokens.get(room_id).copied() != Some(token) {
+                false
+            } else {
+                let saved_meta = state.saved.remove(room_id).and_then(|saved| saved.meta);
+                let has_meta = state.metas.get(room_id).map(|m| m.is_some()).unwrap_or(false);
+                if !has_meta {
+                    if let Some(meta) = saved_meta {
+                        state.metas.insert(room_id.to_string(), Some(meta));
+                    }
                 }
+                state.sessions.insert(room_id.to_string(), session.clone());
+                state.progress.insert(
+                    room_id.to_string(),
+                    ConnectProgress {
+                        step: "listening".to_string(),
+                        detail: None,
+                        ts: now_ms(),
+                    },
+                );
+                true
             }
-            state.sessions.insert(room_id.to_string(), session.clone());
-            state.progress.insert(
-                room_id.to_string(),
-                ConnectProgress {
-                    step: "listening".to_string(),
-                    detail: None,
-                    ts: now_ms(),
-                },
-            );
+        };
+        if !installed {
+            session.stop().await;
+            return Err(RoomActionError::new("连接已取消", 409));
         }
+        session.start();
         self.persist_rooms();
         self.fire_status_change(room_id, "connecting", None);
 
@@ -701,6 +751,8 @@ impl Collector {
 
     /// 停止采集但保留房间记录与主播信息
     pub async fn disconnect(&self, room_id: &str) {
+        // 先作废进行中的连接令牌：若 do_connect 正卡在打开页面，完成后会自动放弃
+        self.state.lock().unwrap().connect_tokens.remove(room_id);
         let session = self.state.lock().unwrap().sessions.get(room_id).cloned();
         let mut had_session = false;
         if let Some(s) = session {
@@ -735,6 +787,8 @@ impl Collector {
 
     /// 彻底删除房间（含已停止保留记录）
     pub async fn remove_room(&self, room_id: &str) {
+        // 先作废进行中的连接令牌：避免删除后 do_connect 仍把会话/进度写回来
+        self.state.lock().unwrap().connect_tokens.remove(room_id);
         let session = self.state.lock().unwrap().sessions.get(room_id).cloned();
         let had_session = session.is_some();
         if let Some(s) = session {

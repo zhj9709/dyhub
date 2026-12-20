@@ -1,6 +1,6 @@
-//! 轻量内核签名支持 —— 通过 QuickJS (rquickjs) 加载 third_party/douyin-sign 脚本
+//! 轻量内核签名支持 —— 通过 QuickJS (rquickjs) 加载 third_party/douyin-sign/sign.js 脚本
 //!
-//! a_bogus.js / sign.js 为 AGPL-3.0 第三方资产，通过 JS 沙箱加载执行，不修改、不并入 MIT 代码。
+//! sign.js 为 AGPL-3.0 第三方资产，通过 JS 沙箱加载执行，不修改、不并入 MIT 代码。
 //! 签名引擎运行在独立线程里（QuickJS 上下文非线程安全），调用方用异步 oneshot 获取结果。
 
 use std::path::PathBuf;
@@ -14,11 +14,6 @@ const UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0";
 
 enum SignRequest {
-    Ab {
-        param_str: String,
-        ua: String,
-        reply: tokio::sync::oneshot::Sender<Result<String>>,
-    },
     Sign {
         md5: String,
         reply: tokio::sync::oneshot::Sender<Result<String>>,
@@ -49,12 +44,12 @@ fn find_sign_dir() -> Result<PathBuf> {
         }
     }
     for c in candidates {
-        if c.join("a_bogus.js").exists() && c.join("sign.js").exists() {
+        if c.join("sign.js").exists() {
             return Ok(c);
         }
     }
     Err(anyhow!(
-        "未找到 third_party/douyin-sign 签名脚本（可用 DYHUB_SIGN_DIR 指定目录）"
+        "未找到 third_party/douyin-sign/sign.js 签名脚本（可用 DYHUB_SIGN_DIR 指定目录）"
     ))
 }
 
@@ -64,8 +59,6 @@ fn worker() -> Result<&'static SignWorker> {
         return Ok(w);
     }
     let sign_dir = find_sign_dir()?;
-    let ab_source = std::fs::read_to_string(sign_dir.join("a_bogus.js"))
-        .context("读取 a_bogus.js 失败")?;
     let sign_source =
         std::fs::read_to_string(sign_dir.join("sign.js")).context("读取 sign.js 失败")?;
     let (tx, rx) = mpsc::channel::<SignRequest>();
@@ -73,21 +66,11 @@ fn worker() -> Result<&'static SignWorker> {
     thread::Builder::new()
         .name("dyhub-sign".to_string())
         .spawn(move || {
-            let engines = run_worker(ab_source, sign_source, &init_tx);
-            if engines.is_none() {
+            let Some(mut sign_ctx) = run_worker(sign_source, &init_tx) else {
                 return;
-            }
-            let (mut ab_ctx, mut sign_ctx) = engines.unwrap();
+            };
             while let Ok(req) = rx.recv() {
                 match req {
-                    SignRequest::Ab {
-                        param_str,
-                        ua,
-                        reply,
-                    } => {
-                        let result = ab_ctx.get_ab(&param_str, &ua);
-                        let _ = reply.send(result);
-                    }
                     SignRequest::Sign { md5, reply } => {
                         let result = sign_ctx.get_sign(&md5);
                         let _ = reply.send(result);
@@ -111,7 +94,6 @@ struct JsEngine {
     ctx: rquickjs::Context,
 }
 
-struct AbEngine(JsEngine);
 struct SignEngine(JsEngine);
 
 impl JsEngine {
@@ -132,24 +114,6 @@ impl JsEngine {
     }
 }
 
-impl AbEngine {
-    fn get_ab(&mut self, param_str: &str, ua: &str) -> Result<String> {
-        let _ = &self.0.rt;
-        self.0.ctx.with(|ctx| {
-            let func: rquickjs::Function = ctx
-                .globals()
-                .get("get_ab")
-                .map_err(|e| anyhow!("读取 get_ab 失败: {}", e))?;
-            use rquickjs::CatchResultExt;
-            let result: String = func
-                .call((param_str.to_string(), ua.to_string()))
-                .catch(&ctx)
-                .map_err(|e| anyhow!("调用 get_ab 失败: {:?}", e))?;
-            Ok(result)
-        })
-    }
-}
-
 impl SignEngine {
     fn get_sign(&mut self, md5: &str) -> Result<String> {
         let _ = &self.0.rt;
@@ -166,11 +130,7 @@ impl SignEngine {
     }
 }
 
-fn run_worker(
-    ab_source: String,
-    sign_source: String,
-    init_tx: &Sender<Result<(), String>>,
-) -> Option<(AbEngine, SignEngine)> {
+fn run_worker(sign_source: String, init_tx: &Sender<Result<(), String>>) -> Option<SignEngine> {
     const CONSOLE_SHIM: &str = r#"
 var console = {
   log: function () {}, warn: function () {}, error: function () {},
@@ -185,13 +145,6 @@ var clearTimeout = function () {};
 var setInterval = function () { return 0; };
 var clearInterval = function () {};
 "#;
-    let ab = match JsEngine::new(CONSOLE_SHIM, &ab_source) {
-        Ok(v) => AbEngine(v),
-        Err(e) => {
-            let _ = init_tx.send(Err(format!("a_bogus.js: {}", e)));
-            return None;
-        }
-    };
     let sign_prefix = format!(
         "{} \nvar navigator = {{ userAgent: '{}' }};\n",
         CONSOLE_SHIM, UA
@@ -204,19 +157,7 @@ var clearInterval = function () {};
         }
     };
     let _ = init_tx.send(Ok(()));
-    Some((ab, sign))
-}
-
-pub async fn get_ab(param_str: String, ua: String) -> Result<String> {
-    let tx = worker()?.tx.clone();
-    let (reply, rx) = tokio::sync::oneshot::channel();
-    tx.send(SignRequest::Ab {
-        param_str,
-        ua,
-        reply,
-    })
-    .map_err(|_| anyhow!("签名线程已退出"))?;
-    rx.await.map_err(|_| anyhow!("签名线程响应中断"))?
+    Some(sign)
 }
 
 pub async fn get_sign(md5: String) -> Result<String> {
