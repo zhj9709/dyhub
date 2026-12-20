@@ -79,6 +79,12 @@ pub struct UiSettings {
     pub min_fans: String,
     #[serde(default)]
     pub min_diamond: String,
+    /// 过滤前保留的原始事件条数（默认 10000）
+    #[serde(default)]
+    pub raw_limit: String,
+    /// 过滤后事件流显示的条数（默认 800）
+    #[serde(default)]
+    pub visible_limit: String,
 }
 
 pub fn ui_settings_file() -> PathBuf {

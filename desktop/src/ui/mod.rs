@@ -447,6 +447,20 @@ struct ConnectingUi {
     dismiss_at: Option<Instant>,
 }
 
+const DEFAULT_RAW_LIMIT: usize = 10_000;
+const DEFAULT_VISIBLE_LIMIT: usize = 800;
+const MAX_RAW_LIMIT: usize = 200_000;
+const MAX_VISIBLE_LIMIT: usize = 20_000;
+
+fn parse_limit(raw: &str, default: usize, max: usize) -> usize {
+    raw.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|n| *n > 0)
+        .map(|n| n.min(max))
+        .unwrap_or(default)
+}
+
 /// 与 Web 版一致：类型复选框全不选时视为不显示任何事件，其余条件交给 EventFilter
 fn event_visible(filter: &EventFilter, ev: &DanmakuEvent) -> bool {
     let any_type = filter
@@ -576,6 +590,8 @@ pub struct DyHubApp {
     type_checked: [bool; 8],
     include_hidden: bool,
     hovered_thresh: Option<usize>,
+    raw_limit: usize,
+    visible_limit: usize,
     window_state: Option<WindowSettings>,
     latest_window_state: Arc<StdMutex<Option<WindowSettings>>>,
     _window_save_task: Option<Task<()>>,
@@ -586,6 +602,8 @@ pub struct DyHubApp {
     min_pay_input: Entity<InputState>,
     min_fans_input: Entity<InputState>,
     min_diamond_input: Entity<InputState>,
+    raw_limit_input: Entity<InputState>,
+    visible_limit_input: Entity<InputState>,
 
     creating_account: bool,
     cookie_target: Option<String>,
@@ -643,6 +661,8 @@ impl DyHubApp {
         let mut saved_pay = String::new();
         let mut saved_fans = String::new();
         let mut saved_diamond = String::new();
+        let mut saved_raw_limit = String::new();
+        let mut saved_visible_limit = String::new();
         if let Some(s) = saved_ui {
             if s.type_checked.len() == 8 {
                 type_checked.copy_from_slice(&s.type_checked);
@@ -651,7 +671,11 @@ impl DyHubApp {
             saved_pay = s.min_pay;
             saved_fans = s.min_fans;
             saved_diamond = s.min_diamond;
+            saved_raw_limit = s.raw_limit;
+            saved_visible_limit = s.visible_limit;
         }
+        let raw_limit = parse_limit(&saved_raw_limit, DEFAULT_RAW_LIMIT, MAX_RAW_LIMIT);
+        let visible_limit = parse_limit(&saved_visible_limit, DEFAULT_VISIBLE_LIMIT, MAX_VISIBLE_LIMIT);
         let min_pay_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("0")
@@ -666,6 +690,16 @@ impl DyHubApp {
             InputState::new(window, cx)
                 .placeholder("0")
                 .default_value(saved_diamond)
+        });
+        let raw_limit_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("10000")
+                .default_value(raw_limit.to_string())
+        });
+        let visible_limit_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("800")
+                .default_value(visible_limit.to_string())
         });
 
         let test_types_input = cx.new(|cx| {
@@ -724,6 +758,34 @@ impl DyHubApp {
                 },
             ));
         }
+        subscriptions.push(cx.subscribe_in(
+            &raw_limit_input,
+            window,
+            |this, state, event, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = state.read(cx).value().to_string();
+                    this.raw_limit = parse_limit(&value, DEFAULT_RAW_LIMIT, MAX_RAW_LIMIT);
+                    while this.events.len() > this.raw_limit {
+                        this.events.pop_front();
+                    }
+                    this.save_filters(cx);
+                    cx.notify();
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &visible_limit_input,
+            window,
+            |this, state, event, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = state.read(cx).value().to_string();
+                    this.visible_limit =
+                        parse_limit(&value, DEFAULT_VISIBLE_LIMIT, MAX_VISIBLE_LIMIT);
+                    this.save_filters(cx);
+                    cx.notify();
+                }
+            },
+        ));
 
         let initial_window_state = window_settings_from_window(window);
         if let Some(state) = &initial_window_state {
@@ -763,6 +825,8 @@ impl DyHubApp {
             type_checked,
             include_hidden,
             hovered_thresh: None,
+            raw_limit,
+            visible_limit,
             window_state: initial_window_state,
             latest_window_state,
             _window_save_task: None,
@@ -772,6 +836,8 @@ impl DyHubApp {
             min_pay_input,
             min_fans_input,
             min_diamond_input,
+            raw_limit_input,
+            visible_limit_input,
             creating_account: false,
             cookie_target: None,
             connect_account_id: None,
@@ -900,19 +966,10 @@ impl DyHubApp {
             UiMessage::Event(ev) => {
                 let filter = self.ui_filter(cx);
                 let visible = event_visible(&filter, &ev);
+                // 过滤前保留原始事件（默认 10000 条）；过滤后的显示条数在 render_feed 截断
                 self.events.push_back(ev);
-                while self.events.len() > 800 {
-                    // 与 Web 版一致：优先丢弃被当前筛选隐藏的行，避免它们挤占可见历史，
-                    // 否则筛选开启时可见弹幕会被不断到达的隐藏事件越挤越少。
-                    if let Some(pos) = self
-                        .events
-                        .iter()
-                        .position(|e| !event_visible(&filter, e))
-                    {
-                        self.events.remove(pos);
-                    } else {
-                        self.events.pop_front();
-                    }
+                while self.events.len() > self.raw_limit {
+                    self.events.pop_front();
                 }
                 // 以滚动句柄的真实偏移判断是否在底部，避免状态滞后导致误自动滚动。
                 // 阈值取 1px：GPUI 滚轮一格约 1 行（~20px），阈值过大会把刚上滚一格仍当成在底部。
@@ -1022,6 +1079,8 @@ impl DyHubApp {
             min_pay: self.min_pay_input.read(cx).value().to_string(),
             min_fans: self.min_fans_input.read(cx).value().to_string(),
             min_diamond: self.min_diamond_input.read(cx).value().to_string(),
+            raw_limit: self.raw_limit.to_string(),
+            visible_limit: self.visible_limit.to_string(),
         };
         save_ui_settings(&settings);
     }
@@ -2352,6 +2411,40 @@ impl DyHubApp {
                 .child("0 = 不过滤"),
         );
 
+        let mut limit_row = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.));
+        for (label, input, width) in [
+            ("过滤前保留", &self.raw_limit_input, 58.),
+            ("过滤后显示", &self.visible_limit_input, 46.),
+        ] {
+            limit_row = limit_row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .bg(rgb(FILTER_BG))
+                    .rounded(px(20.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(rgb(TEXT))
+                    .child(label.to_string())
+                    .child(
+                        Input::new(input)
+                            .appearance(false)
+                            .cleanable(false)
+                            .small()
+                            .text_align(TextAlign::Center)
+                            .px(px(0.))
+                            .w(px(width)),
+                    )
+                    .child("条".to_string()),
+            );
+        }
+
         div()
             .flex()
             .flex_col()
@@ -2365,6 +2458,7 @@ impl DyHubApp {
                     .children(type_boxes),
             )
             .child(lv_row)
+            .child(limit_row)
             .into_any_element()
     }
 
@@ -2582,11 +2676,16 @@ impl DyHubApp {
 
     fn render_feed(&self, cx: &mut Context<Self>) -> AnyElement {
         let filter = self.ui_filter(cx);
-        let visible: Vec<&DanmakuEvent> = self
+        let mut visible: Vec<&DanmakuEvent> = self
             .events
             .iter()
             .filter(|ev| event_visible(&filter, ev))
             .collect();
+        // 过滤后只保留最新的 visible_limit 条（默认 800）
+        if visible.len() > self.visible_limit {
+            let skip = visible.len() - self.visible_limit;
+            visible.drain(..skip);
+        }
         let rows: Vec<AnyElement> = visible
             .into_iter()
             .map(|ev| self.render_event_row(ev, cx))
