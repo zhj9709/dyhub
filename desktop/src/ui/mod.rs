@@ -1849,6 +1849,7 @@ pub fn run() -> anyhow::Result<()> {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_app_identity("com.dyhub.desktop", "DyHub");
             let _ = Theme::update(cx, |theme| {
                 theme.font_family = "Microsoft YaHei".into();
                 theme.mono_font_family = "Consolas".into();

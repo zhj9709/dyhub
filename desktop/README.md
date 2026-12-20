@@ -49,6 +49,9 @@ cargo build --release --manifest-path desktop/Cargo.toml
 ```
 desktop/
   Cargo.toml
+  build.rs                   构建脚本（嵌入 Windows 图标与版本信息）
+  app.rc                     资源脚本（图标 ID 1 + 版本信息）
+  assets/icon.ico            应用图标（由 src/ui/logo.png 裁切生成）
   src/
     main.rs                 入口（GPUI 窗口）
     ui/mod.rs               GPUI Kit 控制台界面

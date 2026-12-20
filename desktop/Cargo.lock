@@ -1474,6 +1474,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "chrono",
+ "embed-resource",
  "flate2",
  "futures-util",
  "gpui-kit",
