@@ -1068,17 +1068,17 @@ impl DyHubApp {
                 while self.events.len() > self.raw_limit {
                     self.events.pop_front();
                 }
-                // 以滚动句柄的真实偏移判断是否在底部，避免状态滞后导致误自动滚动。
-                // 阈值取 1px：GPUI 滚轮一格约 1 行（~20px），阈值过大会把刚上滚一格仍当成在底部。
+                // 只有用户确实离开了底部才停止跟随；真正贴底时由 render_feed 在渲染阶段
+                // 调 scroll_to_bottom（在输入事件处理完之后），避免把 GPUI 的
+                // scroll_to_bottom 标记提前置位、下一帧又覆盖用户的向上滚动。
                 let at_bottom = {
                     let h = &self.feed_scroll;
                     h.max_offset().y + h.offset().y <= px(1.)
                 };
-                self.feed_at_bottom = at_bottom;
-                if at_bottom {
-                    self.feed_scroll.scroll_to_bottom();
-                    self.unread_events = 0;
-                } else if visible {
+                if !at_bottom {
+                    self.feed_at_bottom = false;
+                }
+                if !self.feed_at_bottom && visible {
                     self.unread_events += 1;
                 }
             }
@@ -1295,6 +1295,7 @@ impl DyHubApp {
         if self.find_open {
             let matches = self.find_match_rows(cx);
             if let Some(&row) = matches.first() {
+                self.feed_at_bottom = false;
                 self.feed_scroll.scroll_to_item(row);
             }
         }
@@ -1310,6 +1311,7 @@ impl DyHubApp {
             let cur = self.find_current.min(matches.len() - 1) as i64;
             let next = (cur + delta).rem_euclid(len) as usize;
             self.find_current = next;
+            self.feed_at_bottom = false;
             self.feed_scroll.scroll_to_item(matches[next]);
         }
         if self.find_open {
@@ -2864,7 +2866,23 @@ impl DyHubApp {
         .into_any_element()
     }
 
-    fn render_feed(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_feed(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // 用真实偏移同步是否贴底（覆盖拖动滚动条等不会触发 on_scroll 的情况）。
+        // 只在贴底且不处于查找定位时重新进入跟随；滚动滚轮向上时 on_scroll 已经即时退出跟随。
+        let at_bottom_now = {
+            let h = &self.feed_scroll;
+            h.max_offset().y + h.offset().y <= px(1.)
+        };
+        if !at_bottom_now {
+            self.feed_at_bottom = false;
+        } else if !self.find_open && !self.feed_at_bottom {
+            self.feed_at_bottom = true;
+            self.unread_events = 0;
+        }
+        // 跟随最新时在渲染阶段（已处理完本帧输入）置位，GPUI 会在本帧 prepaint 消费它
+        if self.feed_at_bottom {
+            self.feed_scroll.scroll_to_bottom();
+        }
         let visible = self.visible_events(cx);
         let find_matches = if self.find_open && !self.find_query.trim().is_empty() {
             self.find_match_rows(cx)
@@ -2949,18 +2967,41 @@ impl DyHubApp {
                     .overflow_y_scroll()
                     .overflow_x_hidden()
                     .track_scroll(&self.feed_scroll)
-                    .on_scroll(cx.listener(|_this, _, window, cx| {
-                        // 滚动偏移在事件处理后才落到布局，下一帧再判断是否在底部
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                        // on_scroll 监听器在容器实际修改 offset 之前触发：按 delta 预判滚动后是否
+                        // 仍贴底。向上滚（delta.y > 0）立即退出跟随，否则本帧 render_feed
+                        // 会把先前已经置位的 scroll_to_bottom 又消费掉，把列表弹回底部。
+                        let at_bottom_predicted = {
+                            let h = &this.feed_scroll;
+                            let max_y = h.max_offset().y;
+                            let delta_y = event.delta.pixel_delta(window.line_height()).y;
+                            let predicted = (h.offset().y + delta_y).clamp(-max_y, px(0.));
+                            max_y + predicted <= px(1.)
+                        };
+                        if at_bottom_predicted != this.feed_at_bottom {
+                            this.feed_at_bottom = at_bottom_predicted;
+                            if at_bottom_predicted {
+                                this.unread_events = 0;
+                            }
+                            cx.notify();
+                        } else if at_bottom_predicted {
+                            this.unread_events = 0;
+                        }
+                        // 滚动偏移在事件处理后才落到布局，下一帧再用真实偏移校准
                         cx.on_next_frame(window, |this, _, cx| {
                             let at_bottom = {
                                 let h = &this.feed_scroll;
                                 h.max_offset().y + h.offset().y <= px(1.)
                             };
-                            this.feed_at_bottom = at_bottom;
-                            if at_bottom {
+                            if at_bottom != this.feed_at_bottom {
+                                this.feed_at_bottom = at_bottom;
+                                if at_bottom {
+                                    this.unread_events = 0;
+                                }
+                                cx.notify();
+                            } else if at_bottom {
                                 this.unread_events = 0;
                             }
-                            cx.notify();
                         });
                     }))
                     .pt(px(16.))
