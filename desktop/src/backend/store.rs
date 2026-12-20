@@ -234,16 +234,16 @@ impl AccountStore {
     fn save_one(&self, acc: &Account) {
         let dir = accounts_dir();
         if let Err(e) = fs::create_dir_all(&dir) {
-            eprintln!("[dyhub] 创建账号目录失败: {}", e);
+            crate::backend::log(format!("[dyhub] 创建账号目录失败: {}", e));
             return;
         }
         match serde_json::to_string_pretty(acc) {
             Ok(text) => {
                 if let Err(e) = fs::write(dir.join(format!("{}.json", acc.id)), text) {
-                    eprintln!("[dyhub] 保存账号 {} 失败: {}", acc.id, e);
+                    crate::backend::log(format!("[dyhub] 保存账号 {} 失败: {}", acc.id, e));
                 }
             }
-            Err(e) => eprintln!("[dyhub] 序列化账号失败: {}", e),
+            Err(e) => crate::backend::log(format!("[dyhub] 序列化账号失败: {}", e)),
         }
     }
 
@@ -380,7 +380,7 @@ pub fn save_rooms(rooms: &[RoomRecord]) {
                 let _ = fs::rename(&tmp, &path);
             }
         }
-        Err(e) => eprintln!("[dyhub] 房间列表序列化失败: {}", e),
+        Err(e) => crate::backend::log(format!("[dyhub] 房间列表序列化失败: {}", e)),
     }
 }
 

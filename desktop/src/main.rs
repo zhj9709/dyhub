@@ -1,4 +1,4 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 extern crate gpui_kit as gpui;
 
@@ -7,7 +7,7 @@ mod ui;
 
 fn main() {
     if let Err(e) = ui::run() {
-        eprintln!("DyHub 桌面客户端启动失败: {:#}", e);
+        backend::log(format!("DyHub 桌面客户端启动失败: {:#}", e));
         std::process::exit(1);
     }
 }

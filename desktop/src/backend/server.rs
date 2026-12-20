@@ -51,7 +51,7 @@ pub async fn serve(app: BackendHandle) {
                 s.status = "running".to_string();
                 s.error = None;
             }
-            eprintln!("[dyhub] 管理台就绪: http://{}:{}", host, port);
+            crate::backend::log(format!("[dyhub] 管理台就绪: http://{}:{}", host, port));
             let router = build_router(app.clone());
             if let Err(e) = axum::serve(listener, router).await {
                 let mut s = app.server.lock().unwrap();
@@ -63,7 +63,7 @@ pub async fn serve(app: BackendHandle) {
             let mut s = app.server.lock().unwrap();
             s.status = "error".to_string();
             s.error = Some(format!("端口 {} 监听失败: {}", port, e));
-            eprintln!("[dyhub] 管理 API 启动失败: {}", e);
+            crate::backend::log(format!("[dyhub] 管理 API 启动失败: {}", e));
         }
     }
 }

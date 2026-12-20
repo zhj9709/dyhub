@@ -16,6 +16,8 @@ cargo build --release --manifest-path desktop/Cargo.toml
 
 桌面端默认监听 `8758`（Node 版默认 `8757`），可与 Node 服务同时运行；需要调整时设置 `DYHUB_PORT`。首次启动可能弹出 Windows 防火墙提示（默认监听 `0.0.0.0:8758`，供局域网 / OBS 消费端接入）；只在本机使用可设 `DYHUB_HOST=127.0.0.1`。
 
+调试版与发布版都是 Windows GUI 程序，启动不会弹出命令行窗口；运行日志写入 `data/desktop.log`。
+
 ## 功能
 
 - **账号管理**：新建/删除账号、导入 Cookie、清除 Cookie、网页登录（弹出真实 Chrome 窗口，支持扫码/验证码）、多账号隔离；点击账号卡片可指定「连接直播间」使用的账号。
