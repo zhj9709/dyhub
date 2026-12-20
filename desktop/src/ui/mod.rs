@@ -2762,11 +2762,16 @@ impl DyHubApp {
     }
 
     fn render_to_bottom(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut btn = div()
-            .id("to-bottom")
+        // 角标作为按钮的兄弟节点放在外层容器里，避免被按钮自身的圆角背景/边框盖住
+        let mut wrap = div()
+            .id("to-bottom-wrap")
             .absolute()
             .right(px(20.))
             .bottom(px(20.))
+            .w(px(38.))
+            .h(px(38.));
+        let btn = div()
+            .id("to-bottom")
             .w(px(38.))
             .h(px(38.))
             .rounded(px(19.))
@@ -2798,14 +2803,16 @@ impl DyHubApp {
                 this.feed_scroll.scroll_to_bottom();
                 cx.notify();
             }));
+        wrap = wrap.child(btn);
         if self.unread_events > 0 {
             let txt = if self.unread_events > 99 {
                 "99+".to_string()
             } else {
                 self.unread_events.to_string()
             };
-            btn = btn.child(
+            wrap = wrap.child(
                 div()
+                    .id("to-bottom-count")
                     .absolute()
                     .top(px(-6.))
                     .right(px(-6.))
@@ -2820,10 +2827,17 @@ impl DyHubApp {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.feed_at_bottom = true;
+                        this.unread_events = 0;
+                        this.feed_scroll.scroll_to_bottom();
+                        cx.notify();
+                    }))
                     .child(txt),
             );
         }
-        btn.into_any_element()
+        wrap.into_any_element()
     }
 
     fn render_connecting_overlay(&self) -> Option<AnyElement> {
