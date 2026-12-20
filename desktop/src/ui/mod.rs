@@ -2139,7 +2139,8 @@ impl DyHubApp {
                         .cleanable(false)
                         .small()
                         .text_align(TextAlign::Center)
-                        .w(px(width)),
+                        .px(px(0.))
+                        .w(px(width - 14.)),
                 )
                 .child(spinner);
             let mut pill = div()
@@ -3367,12 +3368,17 @@ impl Render for DyHubApp {
             ViewTab::Docs => self.render_docs(cx),
         };
         div()
+            .id("app-root")
             .size_full()
             .relative()
             .flex()
             .flex_col()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
+            // 捕获阶段先让当前输入框失焦；若点到输入框，Input 自身的 mouse down 会重新聚焦
+            .capture_any_mouse_down(cx.listener(|_, _, window, cx| {
+                window.blur(cx);
+            }))
             .child(self.render_header(cx))
             .child(view)
             .child(self.render_footer(cx))
