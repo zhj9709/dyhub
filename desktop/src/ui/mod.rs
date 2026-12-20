@@ -2064,84 +2064,105 @@ impl DyHubApp {
                     .unwrap_or_else(|| id.chars().take(8).collect())
             });
 
-            let mut name_line = div()
+            let pulse = if room.status == "connecting" {
+                let t = (now_ms() % 1600) as f32 / 1600.0;
+                0.45 + 0.55 * (1.0 - (2.0 * t - 1.0).abs())
+            } else {
+                1.0
+            };
+            let status_pill = div()
+                .flex_shrink_0()
+                .opacity(pulse)
+                .child(self.status_pill(&st_text, st_bg, st_fg));
+            // 第一行：头像 + 昵称（占满剩余宽度，过长自动换行，不再提前省略）+ 状态
+            let name_line = div()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(px(4.))
+                .w_full()
                 .min_w(px(0.))
-                .overflow_hidden()
                 .child(
                     div()
+                        .flex_1()
                         .min_w(px(0.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
                         .text_size(px(13.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(TEXT))
                         .child(nick),
+                )
+                .child(status_pill);
+            // 第二行：直播间标题（单行省略）+ 所属账号标签
+            let mut sub_row = div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .w_full()
+                .min_w(px(0.));
+            let mut has_sub = false;
+            if let Some(title) = meta_title {
+                has_sub = true;
+                sub_row = sub_row.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(11.))
+                        .text_color(rgb(MUTED))
+                        .child(title),
                 );
-            if let Some(badge) = account_badge {
-                name_line = name_line.child(self.roompill(badge));
             }
-            let info_col = div()
+            if let Some(badge) = account_badge {
+                has_sub = true;
+                sub_row = sub_row.child(self.roompill(badge));
+            }
+            let mut info_col = div()
                 .flex_1()
                 .min_w(px(0.))
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(self.avatar_image(avatar_url.as_deref(), initial, 32.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .flex()
-                                .flex_col()
-                                .child(name_line)
-                                .when_some(meta_title, |el, title| {
-                                    el.child(
-                                        div()
-                                            .mt(px(1.))
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .text_size(px(11.))
-                                            .text_color(rgb(MUTED))
-                                            .child(title),
-                                    )
-                                }),
-                        ),
-                );
+                .gap(px(2.))
+                .child(name_line);
+            if has_sub {
+                info_col = info_col.child(sub_row);
+            }
+            let top_row = div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .w_full()
+                .min_w(px(0.))
+                .child(self.avatar_image(avatar_url.as_deref(), initial, 32.))
+                .child(info_col);
             let foot = div()
+                .flex_1()
+                .min_w(px(0.))
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .mt(px(2.))
                 .text_size(px(11.))
                 .text_color(rgb(MUTED))
                 .child(
                     div()
+                        .flex_shrink_0()
                         .text_size(px(11.))
                         .text_color(rgb(PILL_FG))
                         .font_family("Consolas")
                         .child(room.room_id.clone()),
                 )
                 .child("·")
-                .child(format!(
-                    "{} 条消息",
-                    thousand_sep(room.stats.msg_count as i64)
-                ));
-            let left = div()
-                .flex_1()
-                .min_w(px(0.))
-                .flex()
-                .flex_col()
-                .child(info_col)
-                .child(foot);
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(format!(
+                            "{} 条消息",
+                            thousand_sep(room.stats.msg_count as i64)
+                        )),
+                );
 
             let mut right_btns = div().flex().items_center().gap(px(4.));
             let is_running = room.status == "connecting" || room.status == "live";
@@ -2197,23 +2218,14 @@ impl DyHubApp {
                     })),
             );
 
-            let pulse = if room.status == "connecting" {
-                let t = (now_ms() % 1600) as f32 / 1600.0;
-                0.45 + 0.55 * (1.0 - (2.0 * t - 1.0).abs())
-            } else {
-                1.0
-            };
-            let right = div()
+            // 底部一行：房间号 / 消息数 + 操作按钮，把右上角宽度让给主播昵称
+            let bottom_row = div()
                 .flex()
-                .flex_col()
-                .items_end()
-                .gap(px(6.))
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .opacity(pulse)
-                        .child(self.status_pill(&st_text, st_bg, st_fg)),
-                )
+                .items_center()
+                .gap_2()
+                .w_full()
+                .min_w(px(0.))
+                .child(foot)
                 .child(right_btns);
             let is_viewing = self.room_filter.as_deref() == Some(room.room_id.as_str());
             let rid_click = room.room_id.clone();
@@ -2222,9 +2234,8 @@ impl DyHubApp {
                     .id(format!("room-item-{}", room.room_id))
                     .w_full()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .flex_col()
+                    .gap(px(8.))
                     .px(px(12.))
                     .py(px(10.))
                     .border_1()
@@ -2239,8 +2250,8 @@ impl DyHubApp {
                         this.account_picker_open = false;
                         cx.notify();
                     }))
-                    .child(left)
-                    .child(right),
+                    .child(top_row)
+                    .child(bottom_row),
             );
         }
 
