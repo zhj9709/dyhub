@@ -1,0 +1,11 @@
+{
+  "name": "DyHub",
+  "slug": "dyhub",
+  "identifier": "com.dyhub.desktop",
+  "version": "0.1.0",
+  "publisher": "DyHub",
+  "out": "build",
+  "windows": { "icon": "resources/icon.ico", "displayName": "DyHub" },
+  "ios": { "minimumSystemVersion": "17.0" },
+  "android": { "minSdk": 26 }
+}
