@@ -6,6 +6,8 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/ui"
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
 )
 
 //go:embed assets/logo.png
