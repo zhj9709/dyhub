@@ -27,7 +27,7 @@ func cardBtn(label string, kind int, onClick func()) ui.Element {
 		bg, hover, fg = colGhostBG, colGhostHover, colText
 	}
 	return ui.Button(label).Style(s.Of(
-		s.Padding(3, 10), s.Radius(6), s.Background(bg), s.Hover(s.Background(hover)),
+		s.Padding(3, 8), s.Radius(6), s.Background(bg), s.Hover(s.Background(hover)),
 		s.BorderWidth(0), s.TextColor(fg), s.FontSize(11), s.FontWeight(s.Medium),
 		s.NoShrink(true),
 	)).OnClick(onClick)
@@ -91,7 +91,7 @@ func avatarCircle(initial string, size float32) ui.Element {
 func avatarImage(url string, initial string, size float32) ui.Element {
 	url = strings.TrimSpace(url)
 	if url != "" {
-		return netImageRounded(url, size, size/2)
+		return netImageAvatar(url, size)
 	}
 	return avatarCircle(initial, size)
 }
@@ -302,76 +302,80 @@ func (app *App) accountRow(acc backend.AccountStatus) {
 		active := sn.Login.Status == "opening" || sn.Login.Status == "waiting"
 		return active && app.loginAccountID.Get() == acc.ID
 	}
-	ui.Row().Style(s.Of(
-		s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-		s.BorderWidth(1), s.BorderColor(colBorder), s.Radius(10), s.Padding(10, 12),
+	ui.Column().Style(s.Of(
+		s.Width(s.Fill), s.Gap(3),
+		s.BorderWidth(1), s.BorderColor(colBorder), s.Radius(10), s.Padding(8, 10),
 	)).Children(func() {
-		// 左侧：名称 + 状态 / 过期时间
-		ui.Column().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Gap(2))).Children(func() {
-			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(4))).Children(func() {
-				ui.Box().Style(s.Of(s.Width(7), s.Height(7), s.Radius(4), s.Background(dotColor), s.NoShrink(true)))
-				ui.Text(acc.Name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(colText))
-				if acc.Name == "默认" {
-					roomPill("默认")
-				}
-			})
-			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(4), s.Wrap(true))).Children(func() {
-				ui.Text(statusText).Style(s.FontSize(11), s.TextColor(colMuted))
-				if acc.HasCookie {
-					if acc.CookieExpiresAt != nil {
-						txt, expired := formatExpiry(*acc.CookieExpiresAt)
-						color := colMuted
-						if expired {
-							color = colDangerText
-						}
-						ui.Text(txt).Style(s.FontSize(11), s.TextColor(color))
-					} else {
-						ui.Text("过期时间未知").Style(s.FontSize(11), s.TextColor(colMuted))
+		// 第一行：名称/登录态 + 操作按钮
+		ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))).Children(func() {
+			ui.Column().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Gap(2))).Children(func() {
+				ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(4), s.MinWidth(0))).Children(func() {
+					ui.Box().Style(s.Of(s.Width(7), s.Height(7), s.Radius(4), s.Background(dotColor), s.NoShrink(true)))
+					ui.Text(acc.Name).Style(s.Of(
+						s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(colText),
+						s.SingleLine(true), s.MinWidth(0),
+					))
+					if acc.Name == "默认" {
+						roomPill("默认")
 					}
+				})
+				ui.Text(statusText).Style(s.FontSize(11), s.TextColor(colMuted))
+			})
+
+			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(3), s.Wrap(true), s.Justify(s.End))).Children(func() {
+				ui.Show(func() bool {
+					return !acc.HasLogin && !loginActiveHere()
+				}, func() {
+					cardBtn("登录", btnPrimary, func() {
+						app.loginAccountID.Set(acc.ID)
+						if app.rt != nil {
+							app.rt.StartLogin(acc.ID)
+						}
+					})
+				})
+				cardBtn("导入 Cookie", btnGhost, func() {
+					app.cookieTarget.Set(acc.ID)
+					app.cookieInput.Set("")
+				})
+				if acc.HasCookie {
+					cardBtn("清除", btnGhost, func() {
+						if app.rt != nil {
+							app.rt.ClearCookie(acc.ID)
+						}
+					})
 				}
+				cardBtn("×", btnDanger, func() {
+					if app.rt != nil {
+						app.rt.DeleteAccount(acc.ID)
+					}
+					if app.connectAccount.Peek() == acc.ID {
+						app.connectAccount.Set("")
+					}
+					if app.cookieTarget.Peek() == acc.ID {
+						app.cookieTarget.Set("")
+					}
+					if app.loginAccountID.Peek() == acc.ID {
+						app.loginAccountID.Set("")
+					}
+				})
 			})
 		})
 
-		// 右侧操作按钮
-		ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(4), s.Wrap(true), s.Justify(s.End))).Children(func() {
-			username := acc.ID
-			ui.Show(func() bool {
-				return !acc.HasLogin && !loginActiveHere()
-			}, func() {
-				cardBtn("登录", btnPrimary, func() {
-					app.loginAccountID.Set(acc.ID)
-					if app.rt != nil {
-						app.rt.StartLogin(acc.ID)
-					}
-				})
-			})
-			cardBtn("导入 Cookie", btnGhost, func() {
-				app.cookieTarget.Set(acc.ID)
-				app.cookieInput.Set("")
-			})
-			if acc.HasCookie {
-				cardBtn("清除", btnGhost, func() {
-					if app.rt != nil {
-						app.rt.ClearCookie(acc.ID)
-					}
-				})
+		// 第二行：过期时间（占满整行，避免被操作按钮挤压换行）
+		if acc.HasCookie {
+			if acc.CookieExpiresAt != nil {
+				txt, expired := formatExpiry(*acc.CookieExpiresAt)
+				color := colMuted
+				if expired {
+					color = colDangerText
+				}
+				ui.Text(txt).Style(s.Of(
+					s.Width(s.Fill), s.FontSize(11), s.TextColor(color), s.SingleLine(true),
+				))
+			} else {
+				ui.Text("过期时间未知").Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(colMuted))
 			}
-			cardBtn("×", btnDanger, func() {
-				_ = username
-				if app.rt != nil {
-					app.rt.DeleteAccount(acc.ID)
-				}
-				if app.connectAccount.Peek() == acc.ID {
-					app.connectAccount.Set("")
-				}
-				if app.cookieTarget.Peek() == acc.ID {
-					app.cookieTarget.Set("")
-				}
-				if app.loginAccountID.Peek() == acc.ID {
-					app.loginAccountID.Set("")
-				}
-			})
-		})
+		}
 	})
 }
 

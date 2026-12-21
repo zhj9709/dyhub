@@ -13,7 +13,13 @@ import (
 
 func netImageRounded(url string, size, radius float32) ui.Element {
 	return netimage.Image(url, netimage.Options{MaxSide: int(size * 3)}).Style(s.Of(
-		s.Width(size), s.Height(size), s.Radius(radius), s.NoShrink(true), s.Background(colAccent),
+		s.Width(size), s.Height(size), s.Radius(radius), s.NoShrink(true),
+	))
+}
+
+func netImageAvatar(url string, size float32) ui.Element {
+	return netimage.Image(url, netimage.Options{MaxSide: int(size * 3), Placeholder: colAccent}).Style(s.Of(
+		s.Width(size), s.Height(size), s.Radius(size/2), s.NoShrink(true),
 	))
 }
 
