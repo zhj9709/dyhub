@@ -471,6 +471,24 @@ fn event_visible(filter: &EventFilter, ev: &DanmakuEvent) -> bool {
     any_type && filter.matches(ev)
 }
 
+/// 计算可见事件窗口头部被挤出的行数（用于滚动偏移补偿）。
+///
+/// 可见事件按时间正序追加（新事件在尾部），`visible_limit` / `raw_limit` 超限时
+/// 只从头部淘汰。`prev_last` / `prev_len` 是上一帧可见窗口的末条 id 与长度：
+/// 若末条仍在当前窗口第 `j` 位，说明旧窗口尾部保留、前面被挤出了
+/// `prev_len - 1 - j` 行。返回 `None` 表示不是"仅头部被挤出"的场景。
+fn top_evicted_rows<'a>(
+    prev_last: &str,
+    prev_len: usize,
+    visible_ids: impl IntoIterator<Item = &'a str>,
+) -> Option<usize> {
+    let j = visible_ids
+        .into_iter()
+        .position(|id| id == prev_last)?;
+    let evicted = prev_len.checked_sub(1 + j)?;
+    (evicted > 0).then_some(evicted)
+}
+
 /// Ctrl+F 查找：needle 需已转小写，匹配事件行里可见/可搜索的文本
 fn event_matches_query(ev: &DanmakuEvent, needle: &str) -> bool {
     let hit = |s: &str| !s.is_empty() && s.to_lowercase().contains(needle);
@@ -2871,8 +2889,9 @@ impl DyHubApp {
 
     fn render_feed(&mut self, cx: &mut Context<Self>) -> AnyElement {
         // 未跟随底部时，若可见窗口从顶部挤出旧行（visible_limit/raw_limit 淘汰），
-        // 其余行整体上移会造成"列表自己往上滚"的跳动。用上一帧首尾锚点确认只是
-        // 顶部被挤出后，按被挤出行的高度补偿滚动偏移，让正在查看的内容停在原处。
+        // 其余行整体上移会造成"列表自己往上滚"的跳动。用上一帧的末条锚点定位旧窗口
+        // 在新窗口中的位置，反推头部被挤出的行数，再按这些行在上一帧布局里的高度
+        // 补偿滚动偏移，让正在查看的历史内容停在原处。
         let was_at_bottom = {
             let h = &self.feed_scroll;
             h.max_offset().y + h.offset().y <= px(1.)
@@ -2885,20 +2904,24 @@ impl DyHubApp {
             let mut compensate = px(0.);
             if !self.feed_at_bottom && !was_at_bottom {
                 if let Some((prev_first, prev_last, prev_len)) = &self.feed_anchor {
-                    if let Some(k) = visible.iter().position(|ev| &ev.id == prev_first) {
-                        if k > 0 && k < *prev_len {
-                            let last_ix = prev_len - 1 - k;
-                            if visible
-                                .get(last_ix)
-                                .map(|ev| &ev.id == prev_last)
-                                .unwrap_or(false)
-                            {
-                                let h = &self.feed_scroll;
-                                if let (Some(top0), Some(topk)) =
-                                    (h.bounds_for_item(0), h.bounds_for_item(k))
-                                {
-                                    compensate = topk.top() - top0.top();
-                                }
+                    let evicted = top_evicted_rows(
+                        prev_last,
+                        *prev_len,
+                        visible.iter().map(|ev| ev.id.as_str()),
+                    );
+                    // 旧首必须确实已被淘汰（id 唯一）；否则说明窗口不是纯头部淘汰
+                    // （如筛选条件变化导致中间行消失），放弃补偿以免偏移量算错。
+                    let head_gone = evicted.is_some()
+                        && !visible.iter().any(|ev| &ev.id == prev_first);
+                    if let Some(k) = evicted.filter(|_| head_gone) {
+                        // 被挤出的正是上一帧布局的第 0..k 行，top(k)-top(0) 包含行高与间距。
+                        let h = &self.feed_scroll;
+                        if let (Some(top0), Some(topk)) =
+                            (h.bounds_for_item(0), h.bounds_for_item(k))
+                        {
+                            let delta = topk.top() - top0.top();
+                            if delta > px(0.) {
+                                compensate = delta;
                             }
                         }
                     }
@@ -4161,4 +4184,40 @@ pub fn run() -> anyhow::Result<()> {
             cx.activate(true);
         });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::top_evicted_rows;
+
+    #[test]
+    fn detects_top_eviction() {
+        // 满窗时追加 1 条 → 挤出头部 1 行
+        assert_eq!(
+            top_evicted_rows("D", 4, ["B", "C", "D", "E"]),
+            Some(1)
+        );
+        // 一次涌入 3 条 → 挤出头部 3 行，只剩旧末条
+        assert_eq!(
+            top_evicted_rows("D", 4, ["D", "E", "F", "G"]),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn ignores_non_eviction_cases() {
+        // 未满窗追加：旧末条仍在原位置
+        assert_eq!(
+            top_evicted_rows("D", 4, ["A", "B", "C", "D"]),
+            None
+        );
+        assert_eq!(
+            top_evicted_rows("D", 4, ["A", "B", "C", "D", "E"]),
+            None
+        );
+        // 旧末条被淘汰 / 窗口变大 / 尾部丢失：无法计算补偿
+        assert_eq!(top_evicted_rows("D", 4, ["B", "C", "E"]), None);
+        assert_eq!(top_evicted_rows("D", 4, ["X", "A", "B", "C", "D"]), None);
+        assert_eq!(top_evicted_rows("D", 4, ["A", "B", "C"]), None);
+    }
 }
