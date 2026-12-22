@@ -58,6 +58,26 @@ message ChatMessage {
   Text rtfContent = 40;
   Text rtfContentV2 = 41;
 }
+// 飘屏弹幕：全屏滚动特效弹幕。
+message ScreenChatMessage {
+  Common common = 1;
+  User user = 2;
+  uint64 screenChatType = 3;
+  string content = 4;
+  uint64 priority = 5;
+  Text rtfContent = 30;
+  Text rtfContentV2 = 32;
+}
+// 特权飘屏弹幕。
+message PrivilegeScreenChatMessage {
+  Common common = 1;
+  User user = 2;
+  string content = 3;
+  uint64 style = 5;
+  uint64 activityDanmuBackground = 6;
+  Text rtfContent = 7;
+  Text rtfContentV2 = 8;
+}
 // 会员表情 / 大表情：整条消息就是一张图，图在 emojiContent 的首段。
 message EmojiChatMessage {
   Common common = 1;
@@ -222,6 +242,9 @@ export interface DecodedMessage {
 
 export const MESSAGE_TYPES: Record<string, string> = {
   WebcastChatMessage: 'ChatMessage',
+  WebcastScreenChatMessage: 'ScreenChatMessage',
+  WebcastPrivilegeScreenChatMessage: 'PrivilegeScreenChatMessage',
+  WebcastContentOpenPriScreenChatMessage: 'PrivilegeScreenChatMessage',
   WebcastEmojiChatMessage: 'EmojiChatMessage',
   WebcastGiftMessage: 'GiftMessage',
   WebcastMemberMessage: 'MemberMessage',

@@ -135,6 +135,28 @@ type ChatMessage struct {
 	RtfContentV2 *Text
 }
 
+// ScreenChatMessage 飘屏弹幕（全屏滚动特效弹幕，WebcastScreenChatMessage）。
+type ScreenChatMessage struct {
+	Common         *Common
+	User           *User
+	ScreenChatType uint64
+	Content        string
+	Priority       uint64
+	RtfContent     *Text
+	RtfContentV2   *Text
+}
+
+// PrivilegeScreenChatMessage 特权飘屏弹幕（WebcastPrivilegeScreenChatMessage）。
+type PrivilegeScreenChatMessage struct {
+	Common                  *Common
+	User                    *User
+	Content                 string
+	Style                   uint64
+	ActivityDanmuBackground uint64
+	RtfContent              *Text
+	RtfContentV2            *Text
+}
+
 type EmojiChatMessage struct {
 	Common         *Common
 	User           *User
@@ -213,13 +235,15 @@ type DecodedBody interface {
 	isDecodedBody()
 }
 
-func (*ChatMessage) isDecodedBody()        {}
-func (*EmojiChatMessage) isDecodedBody()   {}
-func (*GiftMessage) isDecodedBody()        {}
-func (*MemberMessage) isDecodedBody()      {}
-func (*LikeMessage) isDecodedBody()        {}
-func (*SocialMessage) isDecodedBody()      {}
-func (*RoomUserSeqMessage) isDecodedBody() {}
+func (*ChatMessage) isDecodedBody()                {}
+func (*ScreenChatMessage) isDecodedBody()          {}
+func (*PrivilegeScreenChatMessage) isDecodedBody() {}
+func (*EmojiChatMessage) isDecodedBody()           {}
+func (*GiftMessage) isDecodedBody()                {}
+func (*MemberMessage) isDecodedBody()              {}
+func (*LikeMessage) isDecodedBody()                {}
+func (*SocialMessage) isDecodedBody()              {}
+func (*RoomUserSeqMessage) isDecodedBody()         {}
 
 type DecodedMessage struct {
 	Method string
@@ -792,6 +816,114 @@ func decodeChatMessage(b []byte) (*ChatMessage, error) {
 	return m, err
 }
 
+func decodeScreenChatMessage(b []byte) (*ScreenChatMessage, error) {
+	m := &ScreenChatMessage{}
+	err := forEachField(b, func(num protowire.Number, typ protowire.Type, v uint64, bs []byte) error {
+		switch num {
+		case 1:
+			if typ == protowire.BytesType {
+				c, err := decodeCommon(bs)
+				if err != nil {
+					return err
+				}
+				m.Common = c
+			}
+		case 2:
+			if typ == protowire.BytesType {
+				u, err := decodeUser(bs)
+				if err != nil {
+					return err
+				}
+				m.User = u
+			}
+		case 3:
+			if typ == protowire.VarintType {
+				m.ScreenChatType = v
+			}
+		case 4:
+			if typ == protowire.BytesType {
+				m.Content = string(bs)
+			}
+		case 5:
+			if typ == protowire.VarintType {
+				m.Priority = v
+			}
+		case 30:
+			if typ == protowire.BytesType {
+				t, err := decodeText(bs)
+				if err != nil {
+					return err
+				}
+				m.RtfContent = t
+			}
+		case 32:
+			if typ == protowire.BytesType {
+				t, err := decodeText(bs)
+				if err != nil {
+					return err
+				}
+				m.RtfContentV2 = t
+			}
+		}
+		return nil
+	})
+	return m, err
+}
+
+func decodePrivilegeScreenChatMessage(b []byte) (*PrivilegeScreenChatMessage, error) {
+	m := &PrivilegeScreenChatMessage{}
+	err := forEachField(b, func(num protowire.Number, typ protowire.Type, v uint64, bs []byte) error {
+		switch num {
+		case 1:
+			if typ == protowire.BytesType {
+				c, err := decodeCommon(bs)
+				if err != nil {
+					return err
+				}
+				m.Common = c
+			}
+		case 2:
+			if typ == protowire.BytesType {
+				u, err := decodeUser(bs)
+				if err != nil {
+					return err
+				}
+				m.User = u
+			}
+		case 3:
+			if typ == protowire.BytesType {
+				m.Content = string(bs)
+			}
+		case 5:
+			if typ == protowire.VarintType {
+				m.Style = v
+			}
+		case 6:
+			if typ == protowire.VarintType {
+				m.ActivityDanmuBackground = v
+			}
+		case 7:
+			if typ == protowire.BytesType {
+				t, err := decodeText(bs)
+				if err != nil {
+					return err
+				}
+				m.RtfContent = t
+			}
+		case 8:
+			if typ == protowire.BytesType {
+				t, err := decodeText(bs)
+				if err != nil {
+					return err
+				}
+				m.RtfContentV2 = t
+			}
+		}
+		return nil
+	})
+	return m, err
+}
+
 func decodeEmojiChatMessage(b []byte) (*EmojiChatMessage, error) {
 	m := &EmojiChatMessage{}
 	err := forEachField(b, func(num protowire.Number, typ protowire.Type, v uint64, bs []byte) error {
@@ -1160,6 +1292,24 @@ func DecodeMessageBody(msg *RawProtoMessage) (*DecodedMessage, bool) {
 	case "WebcastChatMessage":
 		var m *ChatMessage
 		m, err = decodeChatMessage(msg.Payload)
+		if err == nil {
+			body = m
+		}
+	case "WebcastScreenChatMessage":
+		var m *ScreenChatMessage
+		m, err = decodeScreenChatMessage(msg.Payload)
+		if err == nil {
+			body = m
+		}
+	case "WebcastPrivilegeScreenChatMessage":
+		var m *PrivilegeScreenChatMessage
+		m, err = decodePrivilegeScreenChatMessage(msg.Payload)
+		if err == nil {
+			body = m
+		}
+	case "WebcastContentOpenPriScreenChatMessage":
+		var m *PrivilegeScreenChatMessage
+		m, err = decodePrivilegeScreenChatMessage(msg.Payload)
 		if err == nil {
 			body = m
 		}

@@ -69,6 +69,11 @@ export interface ChatEvent extends BaseDanmakuEvent {
     parts?: ChatPart[];   // 富文本分段，抖音下发了才有；渲染时优先于 content
     sticker?: boolean;    // 整条消息是一张会员表情 / 大表情（WebcastEmojiChatMessage）
     emojiId?: string;     // 大表情 id（sticker 时）
+    screenChat?: boolean; // 飘屏弹幕（WebcastScreenChatMessage / 特权飘屏）
+    screenChatType?: number; // 飘屏类型（原始透传）
+    priority?: number;    // 飘屏优先级（原始透传）
+    privilege?: boolean;  // 特权飘屏（WebcastPrivilegeScreenChatMessage）
+    style?: number;       // 特权飘屏样式（原始透传）
   };
 }
 

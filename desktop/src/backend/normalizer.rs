@@ -183,6 +183,8 @@ fn create_time(common: Option<&Common>) -> i64 {
 fn variant_common(body: &DecodedBody) -> Option<&Common> {
     match body {
         DecodedBody::Chat(m) => m.common.as_ref(),
+        DecodedBody::ScreenChat(m) => m.common.as_ref(),
+        DecodedBody::PrivilegeScreenChat(m) => m.common.as_ref(),
         DecodedBody::EmojiChat(m) => m.common.as_ref(),
         DecodedBody::Gift(m) => m.common.as_ref(),
         DecodedBody::Member(m) => m.common.as_ref(),
@@ -195,6 +197,8 @@ fn variant_common(body: &DecodedBody) -> Option<&Common> {
 fn variant_user(body: &DecodedBody) -> Option<&User> {
     match body {
         DecodedBody::Chat(m) => m.user.as_ref(),
+        DecodedBody::ScreenChat(m) => m.user.as_ref(),
+        DecodedBody::PrivilegeScreenChat(m) => m.user.as_ref(),
         DecodedBody::EmojiChat(m) => m.user.as_ref(),
         DecodedBody::Gift(m) => m.user.as_ref(),
         DecodedBody::Member(m) => m.user.as_ref(),
@@ -294,6 +298,36 @@ pub fn normalize(msg: &RawProtoMessage, room_id: &str) -> Option<DanmakuEvent> {
             obj.insert("content".into(), Value::String(m.content.clone()));
             if let Some(parts) = parts {
                 obj.insert("parts".into(), Value::Array(parts));
+            }
+            (DanmakuEventType::Chat, Value::Object(obj))
+        }
+        DecodedBody::ScreenChat(m) => {
+            let parts = to_parts(m.rtf_content_v2.as_ref()).or_else(|| to_parts(m.rtf_content.as_ref()));
+            let mut obj = serde_json::Map::new();
+            obj.insert("content".into(), Value::String(m.content.clone()));
+            if let Some(parts) = parts {
+                obj.insert("parts".into(), Value::Array(parts));
+            }
+            obj.insert("screenChat".into(), Value::Bool(true));
+            if m.screen_chat_type != 0 {
+                obj.insert("screenChatType".into(), json!(m.screen_chat_type));
+            }
+            if m.priority != 0 {
+                obj.insert("priority".into(), json!(m.priority));
+            }
+            (DanmakuEventType::Chat, Value::Object(obj))
+        }
+        DecodedBody::PrivilegeScreenChat(m) => {
+            let parts = to_parts(m.rtf_content_v2.as_ref()).or_else(|| to_parts(m.rtf_content.as_ref()));
+            let mut obj = serde_json::Map::new();
+            obj.insert("content".into(), Value::String(m.content.clone()));
+            if let Some(parts) = parts {
+                obj.insert("parts".into(), Value::Array(parts));
+            }
+            obj.insert("screenChat".into(), Value::Bool(true));
+            obj.insert("privilege".into(), Value::Bool(true));
+            if m.style != 0 {
+                obj.insert("style".into(), json!(m.style));
             }
             (DanmakuEventType::Chat, Value::Object(obj))
         }

@@ -190,6 +190,10 @@ func variantCommon(body DecodedBody) *Common {
 	switch m := body.(type) {
 	case *ChatMessage:
 		return m.Common
+	case *ScreenChatMessage:
+		return m.Common
+	case *PrivilegeScreenChatMessage:
+		return m.Common
 	case *EmojiChatMessage:
 		return m.Common
 	case *GiftMessage:
@@ -209,6 +213,10 @@ func variantCommon(body DecodedBody) *Common {
 func variantUser(body DecodedBody) *User {
 	switch m := body.(type) {
 	case *ChatMessage:
+		return m.User
+	case *ScreenChatMessage:
+		return m.User
+	case *PrivilegeScreenChatMessage:
 		return m.User
 	case *EmojiChatMessage:
 		return m.User
@@ -320,6 +328,39 @@ func Normalize(msg *RawProtoMessage, roomID string) *DanmakuEvent {
 		data["content"] = m.Content
 		if parts != nil {
 			data["parts"] = parts
+		}
+	case *ScreenChatMessage:
+		// 飘屏弹幕：全屏滚动特效弹幕，按 chat 下发并标记 screenChat，任意 chat 消费端都能收到。
+		kind = EventChat
+		parts := toParts(m.RtfContentV2)
+		if parts == nil {
+			parts = toParts(m.RtfContent)
+		}
+		data["content"] = m.Content
+		if parts != nil {
+			data["parts"] = parts
+		}
+		data["screenChat"] = true
+		if m.ScreenChatType != 0 {
+			data["screenChatType"] = m.ScreenChatType
+		}
+		if m.Priority != 0 {
+			data["priority"] = m.Priority
+		}
+	case *PrivilegeScreenChatMessage:
+		kind = EventChat
+		parts := toParts(m.RtfContentV2)
+		if parts == nil {
+			parts = toParts(m.RtfContent)
+		}
+		data["content"] = m.Content
+		if parts != nil {
+			data["parts"] = parts
+		}
+		data["screenChat"] = true
+		data["privilege"] = true
+		if m.Style != 0 {
+			data["style"] = m.Style
 		}
 	case *EmojiChatMessage:
 		kind = EventChat

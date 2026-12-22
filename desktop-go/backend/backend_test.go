@@ -105,6 +105,29 @@ func encodeChatMessage() []byte {
 	return m.b
 }
 
+func encodeScreenChatMessage() []byte {
+	var piece pb
+	piece.varint(1, 1).str(11, "飘屏内容")
+	var text pb
+	text.bytes(4, piece.b)
+	var m pb
+	m.bytes(1, encodeCommon(1700000000000)).bytes(2, encodeUser())
+	m.varint(3, 2).str(4, "飘屏内容").varint(5, 9)
+	m.bytes(30, text.b).bytes(32, text.b)
+	return m.b
+}
+
+func encodePrivilegeScreenChatMessage() []byte {
+	var piece pb
+	piece.varint(1, 1).str(11, "特权飘屏")
+	var text pb
+	text.bytes(4, piece.b)
+	var m pb
+	m.bytes(1, encodeCommon(1700000000000)).bytes(2, encodeUser())
+	m.str(3, "特权飘屏").varint(5, 3).varint(6, 1).bytes(7, text.b).bytes(8, text.b)
+	return m.b
+}
+
 func encodeGiftMessage() []byte {
 	var iconImg pb
 	iconImg.str(1, "https://img.example/gift-icon.png")
@@ -201,6 +224,40 @@ func TestDecodeNormalizeChatAndGift(t *testing.T) {
 	}
 	if gev.Data["combo"] != true || gev.Data["repeatEnd"] != true || gev.Data["groupId"] != "88" || gev.Data["traceId"] != "trace-1" {
 		t.Errorf("gift flags = %#v", gev.Data)
+	}
+
+	// 飘屏弹幕
+	for _, tc := range []struct {
+		method    string
+		payload   []byte
+		privilege bool
+	}{
+		{"WebcastScreenChatMessage", encodeScreenChatMessage(), false},
+		{"WebcastPrivilegeScreenChatMessage", encodePrivilegeScreenChatMessage(), true},
+	} {
+		_, screenMsgs := DecodeFrame(encodeFrame(tc.method, 2002, tc.payload, false))
+		if len(screenMsgs) != 1 {
+			t.Fatalf("%s messages = %d", tc.method, len(screenMsgs))
+		}
+		sev := Normalize(&screenMsgs[0], "708764876300")
+		if sev == nil || sev.Type != EventChat || sev.RawMethod != tc.method {
+			t.Fatalf("%s event = %+v", tc.method, sev)
+		}
+		if sev.Data["screenChat"] != true {
+			t.Errorf("%s screenChat = %v", tc.method, sev.Data["screenChat"])
+		}
+		if tc.privilege && sev.Data["privilege"] != true {
+			t.Errorf("%s privilege = %v", tc.method, sev.Data["privilege"])
+		}
+		if sev.User == nil || sev.User.Nickname != "张三" {
+			t.Errorf("%s user = %+v", tc.method, sev.User)
+		}
+		if _, ok := sev.Data["parts"].([]any); !ok {
+			t.Errorf("%s parts missing: %#v", tc.method, sev.Data)
+		}
+		if sev.Data["content"] == "" {
+			t.Errorf("%s content empty", tc.method)
+		}
 	}
 
 	// Ack 信息

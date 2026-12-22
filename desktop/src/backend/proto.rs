@@ -87,6 +87,44 @@ pub struct ChatMessage {
     pub rtf_content_v2: Option<Text>,
 }
 
+/// 飘屏弹幕（全屏滚动特效弹幕，WebcastScreenChatMessage）
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ScreenChatMessage {
+    #[prost(message, optional, tag = "1")]
+    pub common: Option<Common>,
+    #[prost(message, optional, tag = "2")]
+    pub user: Option<User>,
+    #[prost(uint64, tag = "3")]
+    pub screen_chat_type: u64,
+    #[prost(string, tag = "4")]
+    pub content: String,
+    #[prost(uint64, tag = "5")]
+    pub priority: u64,
+    #[prost(message, optional, tag = "30")]
+    pub rtf_content: Option<Text>,
+    #[prost(message, optional, tag = "32")]
+    pub rtf_content_v2: Option<Text>,
+}
+
+/// 特权飘屏弹幕（WebcastPrivilegeScreenChatMessage / WebcastContentOpenPriScreenChatMessage）
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PrivilegeScreenChatMessage {
+    #[prost(message, optional, tag = "1")]
+    pub common: Option<Common>,
+    #[prost(message, optional, tag = "2")]
+    pub user: Option<User>,
+    #[prost(string, tag = "3")]
+    pub content: String,
+    #[prost(uint64, tag = "5")]
+    pub style: u64,
+    #[prost(uint64, tag = "6")]
+    pub activity_danmu_background: u64,
+    #[prost(message, optional, tag = "7")]
+    pub rtf_content: Option<Text>,
+    #[prost(message, optional, tag = "8")]
+    pub rtf_content_v2: Option<Text>,
+}
+
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct EmojiChatMessage {
     #[prost(message, optional, tag = "1")]
@@ -349,6 +387,8 @@ pub struct DecodedFrame {
 #[derive(Clone, Debug)]
 pub enum DecodedBody {
     Chat(ChatMessage),
+    ScreenChat(ScreenChatMessage),
+    PrivilegeScreenChat(PrivilegeScreenChatMessage),
     EmojiChat(EmojiChatMessage),
     Gift(GiftMessage),
     Member(MemberMessage),
@@ -434,6 +474,14 @@ pub fn decode_frame(buf: &[u8]) -> (DecodedFrame, Vec<RawProtoMessage>) {
 pub fn decode_message_body(msg: &RawProtoMessage) -> Option<DecodedMessage> {
     let body = match msg.method.as_str() {
         "WebcastChatMessage" => DecodedBody::Chat(ChatMessage::decode(msg.payload.as_slice()).ok()?),
+        "WebcastScreenChatMessage" => {
+            DecodedBody::ScreenChat(ScreenChatMessage::decode(msg.payload.as_slice()).ok()?)
+        }
+        "WebcastPrivilegeScreenChatMessage" | "WebcastContentOpenPriScreenChatMessage" => {
+            DecodedBody::PrivilegeScreenChat(
+                PrivilegeScreenChatMessage::decode(msg.payload.as_slice()).ok()?,
+            )
+        }
         "WebcastEmojiChatMessage" => {
             DecodedBody::EmojiChat(EmojiChatMessage::decode(msg.payload.as_slice()).ok()?)
         }

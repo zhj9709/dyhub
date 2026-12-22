@@ -176,6 +176,36 @@ export function normalize(msg: RawProtoMessage, meta: { roomId: string }): Danma
       };
       return ev;
     }
+    case 'WebcastScreenChatMessage': {
+      // 飘屏弹幕：以 chat 下发并标记 screenChat，任意 chat 消费端都能收到。
+      const ev: ChatEvent = {
+        ...base,
+        type: 'chat',
+        data: {
+          content: String(body.content ?? ''),
+          parts: toParts(body.rtfContentV2) ?? toParts(body.rtfContent),
+          screenChat: true,
+          screenChatType: Number(body.screenChatType ?? 0) || undefined,
+          priority: Number(body.priority ?? 0) || undefined,
+        },
+      };
+      return ev;
+    }
+    case 'WebcastPrivilegeScreenChatMessage':
+    case 'WebcastContentOpenPriScreenChatMessage': {
+      const ev: ChatEvent = {
+        ...base,
+        type: 'chat',
+        data: {
+          content: String(body.content ?? ''),
+          parts: toParts(body.rtfContentV2) ?? toParts(body.rtfContent),
+          screenChat: true,
+          privilege: true,
+          style: Number(body.style ?? 0) || undefined,
+        },
+      };
+      return ev;
+    }
     case 'WebcastEmojiChatMessage': {
       // 会员表情 / 大表情：以 chat 事件下发，parts 只有这一张图，content 为抖音给的文字替代。
       const parts = toParts(body.emojiContent);
