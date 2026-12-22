@@ -72,8 +72,11 @@ func TestViewRendersAndReacts(t *testing.T) {
 
 	app.applyEvent(chatEvent("ev1", "708764876300", "观众甲", "hello danmaku"))
 	app.applyEvent(chatEvent("ev2", "708764876300", "观众乙", "第二条弹幕"))
+	screen := chatEvent("ev3", "708764876300", "观众丙", "飘屏弹幕内容")
+	screen.Data["screenChat"] = true
+	app.applyEvent(screen)
 	tt.Frame()
-	if !tt.HasText("hello danmaku") || !tt.HasText("第二条弹幕") {
+	if !tt.HasText("hello danmaku") || !tt.HasText("第二条弹幕") || !tt.HasText("飘屏弹幕内容") || !tt.HasText("飘屏") {
 		t.Errorf("events not shown; texts=%q", tt.Texts())
 	}
 

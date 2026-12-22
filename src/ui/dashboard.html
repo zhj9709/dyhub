@@ -794,7 +794,10 @@ curl -X POST http://${base}/api/webhooks \\
     el.dataset.diamond = String(ev.data?.diamondCount ?? 0);
     const tm = new Date(ev.receivedAt || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
     const avatarHtml = avatarHTML(ev.user);
-    el.innerHTML = `<span class="tag ${ev.type}">${label[ev.type] || ev.type}</span><span class="roompill">${escapeHtml(String(ev.roomId))}</span>${avatarHtml}<span class="who">${escapeHtml(who)}</span>${levelChips(ev.user)}<span class="what">${what}</span><span class="tm">${tm}</span>`;
+    const screenChip = ev.type === 'chat' && ev.data?.screenChat
+      ? `<span class="lv lv-pay" title="飘屏弹幕">${ev.data.privilege ? '特权飘屏' : '飘屏'}</span>`
+      : '';
+    el.innerHTML = `<span class="tag ${ev.type}">${label[ev.type] || ev.type}</span>${screenChip}<span class="roompill">${escapeHtml(String(ev.roomId))}</span>${avatarHtml}<span class="who">${escapeHtml(who)}</span>${levelChips(ev.user)}<span class="what">${what}</span><span class="tm">${tm}</span>`;
     if (rowHidden(el)) el.classList.add('lv-hide');
     feed.appendChild(el);
     while (feed.children.length > 800) {

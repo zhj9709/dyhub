@@ -132,6 +132,14 @@ func (app *App) feedView() {
 	})
 }
 
+func isScreenChat(ev *backend.DanmakuEvent) bool {
+	if ev == nil || ev.Type != backend.EventChat {
+		return false
+	}
+	screen, _ := ev.Data["screenChat"].(bool)
+	return screen
+}
+
 func (app *App) eventRow(item FeedItem) {
 	ev := item.Ev
 	rowBg := colCard
@@ -157,6 +165,13 @@ func (app *App) eventRow(item FeedItem) {
 		)).Children(func() {
 			ui.Text(ev.Type.Label()).Style(s.FontSize(11), s.TextColor(s.Hex("#FFFFFF")), s.FontWeight(s.Medium))
 		})
+		if isScreenChat(ev) {
+			label := "飘屏"
+			if privilege, _ := ev.Data["privilege"].(bool); privilege {
+				label = "特权飘屏"
+			}
+			smallChip(label, s.Hex("#FFF0E0"), s.Hex("#A85500"), s.Hex("#F2C28F"))
+		}
 		roomPill(ev.RoomID)
 
 		if u := ev.User; u != nil {
