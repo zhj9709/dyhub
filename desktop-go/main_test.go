@@ -118,6 +118,20 @@ func TestConnectingOverlay(t *testing.T) {
 	if !tt.HasText("连接成功") || !tt.HasText("弹幕采集已开始") {
 		t.Errorf("overlay should show success; texts=%q", tt.Texts())
 	}
+
+	// 轻量内核不需要启动浏览器，首步文案应改为解析直播间与签名
+	light := newApp(nil)
+	lt := ui.NewTester(light.view, 1360, 860)
+	defer lt.Close()
+	snap3 := testSnapshot()
+	snap3.Kernel = "lightweight"
+	snap3.Rooms[0].Status = "stopped"
+	light.applySnapshot(snap3)
+	light.startConnect("https://live.douyin.com/708764876300", "")
+	lt.Frame()
+	if !lt.HasText("解析直播间 · 生成签名") || lt.HasText("启动浏览器 · 打开直播间页面") {
+		t.Errorf("lightweight overlay should not mention browser; texts=%q", lt.Texts())
+	}
 }
 
 func TestFilterHidesEvents(t *testing.T) {

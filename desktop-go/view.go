@@ -271,6 +271,7 @@ func (app *App) renderConnectingOverlay() {
 	spinners := [4]string{"◐", "◓", "◑", "◒"}
 	spinner := spinners[((tick%4)+4)%4]
 	timeout := strings.Contains(msg, "超时")
+	lightweight := snap != nil && snap.Kernel == "lightweight"
 	var title, note, icon string
 	var iconColor s.Color
 	barFrac := 0.4
@@ -287,7 +288,7 @@ func (app *App) renderConnectingOverlay() {
 	default:
 		title = "正在连接直播间"
 		icon, iconColor = spinner, colAccentDark
-		if snap != nil && snap.Kernel == "lightweight" {
+		if lightweight {
 			note = "正在建立直连通道，通常需要几秒"
 		} else {
 			note = "浏览器内核冷启动约需 3~15 秒"
@@ -298,6 +299,9 @@ func (app *App) renderConnectingOverlay() {
 	}
 
 	stepLabels := [3]string{"启动浏览器 · 打开直播间页面", "订阅监听弹幕通道", "连接成功，开始采集"}
+	if lightweight {
+		stepLabels[0] = "解析直播间 · 生成签名"
+	}
 
 	ui.Column().Style(s.Of(
 		s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
