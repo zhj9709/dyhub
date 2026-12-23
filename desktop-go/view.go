@@ -25,6 +25,9 @@ func applyTheme(c *ui.Context) {
 	t.AccentHover = colAccentHover
 	t.AccentPressed = s.Hex("#85BCD2")
 	t.AccentText = colBtnText
+	// MyGo 默认在窗口失焦时把 Accent 换成灰色 InactiveAccent (#71717a)，
+	// 与这里自定义的浅蓝主题不协调；保持与 Accent 一致，避免勾选框/选中态突然变灰。
+	t.InactiveAccent = colAccent
 	t.Danger = colDangerText
 	t.Warning = colWarnText
 	t.Success = colSuccessText
