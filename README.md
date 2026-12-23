@@ -58,7 +58,7 @@ DyHub 是一个抖音直播弹幕采集与分发中台：**双采集内核自研
 
 **早坑提示**：Spike 阶段早期用「Node fetch + 手工签名 + 简易 Cookie」直连时被 `DEVICE_BLOCKED`（HTTP 415）风控拦截，一度以为纯代码方案已失效；后来补齐完整 cookie 链（`ttwid` + `__ac_nonce` + `__ac_signature`）后实测打通。两种内核的差异如下：
 
-**浏览器内核**（`DYHUB_COLLECTOR=browser`，默认）—— 最稳、抗风控，适合多数场景：
+**浏览器内核**（`DYHUB_COLLECTOR=browser`）—— 最稳、抗风控，需要浏览器专属能力或轻量内核不可用时使用：
 
 1. 启动系统 Chrome（headless=new）打开直播间页面，页面自行完成签名 / 指纹 / Cookie
 2. 通过 CDP `Network.webSocketFrameReceived` **旁观**弹幕 WebSocket 帧数据，不改写页面逻辑
@@ -67,7 +67,7 @@ DyHub 是一个抖音直播弹幕采集与分发中台：**双采集内核自研
 
 > 无头模式需一次点击手势触发播放器初始化，弹幕 wss 才会建立（已自动处理）。
 
-**轻量内核**（`DYHUB_COLLECTOR=lightweight`）—— 纯代码直连，适合资源受限 / 追求连接速度的场景：
+**轻量内核**（`DYHUB_COLLECTOR=lightweight`，默认）—— 纯代码直连，连接快、零浏览器进程、内存占用低，适合大多数场景：
 
 1. HTTP 获取 cookie 三件套（`ttwid` / `__ac_nonce` / `__ac_signature`）
 2. 从直播间页解析内部 `room_id`
@@ -78,25 +78,25 @@ DyHub 是一个抖音直播弹幕采集与分发中台：**双采集内核自研
 
 ### 如何切换采集内核
 
-通过环境变量 `DYHUB_COLLECTOR` 设置，默认 `browser`（浏览器内核）。
+通过环境变量 `DYHUB_COLLECTOR` 设置，默认 `lightweight`（存在 `third_party/douyin-sign/sign.js` 与 `a_bogus.js` 时）；找不到签名脚本或显式设置 `browser` 时使用浏览器内核。
 
 ```bash
 # 本地 / 服务器：启动前指定环境变量
-DYHUB_COLLECTOR=lightweight npm run dev     # 使用轻量内核
-DYHUB_COLLECTOR=browser npm start           # 使用浏览器内核（默认，可省略）
+DYHUB_COLLECTOR=lightweight npm run dev     # 显式使用轻量内核（默认即可省略）
+DYHUB_COLLECTOR=browser npm start           # 回退浏览器内核
 
-# Docker Compose：在 docker-compose.yml 的 environment 段添加
+# Docker Compose：默认已是轻量内核，如需回退浏览器内核可在 environment 段添加
 #   environment:
-#     DYHUB_COLLECTOR: "lightweight"
+#     DYHUB_COLLECTOR: "browser"
 # 然后 docker compose up -d --build
 
 # Docker run
-docker run -d -p 8757:8757 --shm-size=2g -e DYHUB_COLLECTOR=lightweight dyhub
+docker run -d -p 8757:8757 --shm-size=2g -e DYHUB_COLLECTOR=browser dyhub
 ```
 
 ### 两种内核对比与选型
 
-| | 浏览器内核（`browser`，默认） | 轻量内核（`lightweight`） |
+| | 浏览器内核（`browser`） | 轻量内核（`lightweight`，默认） |
 | --- | --- | --- |
 | **原理** | 真实 Chrome 打开直播间页，CDP 旁观 wss 帧 | 纯代码直连 wss，自行签名 / 心跳 / ack |
 | **稳定性** | 高 —— 页面自动跟随抖音协议变更 | 中 —— 依赖第三方签名脚本，抖音改签名可能失效 |
@@ -106,7 +106,7 @@ docker run -d -p 8757:8757 --shm-size=2g -e DYHUB_COLLECTOR=lightweight dyhub
 | **依赖** | 系统 Chrome / Chromium | 无（签名脚本已内置） |
 | **适用场景** | 生产环境、长期稳定采集、本机 / 桌面部署 | 资源受限（小机器 / 容器）、快速验证、短期采集 |
 
-> **建议**：生产环境用默认 `browser`；仅在机器无 Chrome、资源紧张或需要快速连接时用 `lightweight`。轻量内核被风控时可用 `DYHUB_COOKIE` 注入浏览器复制的 Cookie 绕过，或随时回退 `browser`。
+> **建议**：默认 `lightweight` 连接快、资源占用低；需要发送弹幕 / 截图 / 直播流地址 / 网页登录等浏览器专属能力，或轻量内核被风控时，设置 `DYHUB_COLLECTOR=browser` 回退浏览器内核。轻量内核被风控时也可用 `DYHUB_COOKIE` 注入浏览器复制的 Cookie 绕过。
 
 ---
 
@@ -146,7 +146,7 @@ curl -X POST http://localhost:8757/api/rooms/connect \
 | `DYHUB_HOST` | 监听地址 | `0.0.0.0` |
 | `DYHUB_CHROME` | Chrome/Chromium 可执行文件路径 | 自动探测 |
 | `DYHUB_HEADED` | 设为 `1` 打开有头浏览器（调试用） | 无（默认无头） |
-| `DYHUB_COLLECTOR` | 采集内核：`browser`（默认，浏览器 + CDP，最稳抗风控）/ `lightweight`（纯代码直连，轻量快速） | `browser` |
+| `DYHUB_COLLECTOR` | 采集内核：`lightweight`（纯代码直连，连接快、低资源）/ `browser`（浏览器 + CDP，最稳抗风控） | `lightweight`（无签名脚本时 `browser`） |
 | `DYHUB_COOKIE` | 浏览器复制的 Cookie（含 `sessionid_ss` 登录态），用于**获取礼物事件**与**绕过容器 IP 风控**；也可以控制台账号卡片「导入 Cookie」或网页登录 → 详见 [Cookie 配置指南](docs/cookie-guide.md) | 无（游客态） |
 | `DYHUB_CHAT_INTERVAL_MS` | `POST /api/rooms/:roomId/chat` 同一房间两条弹幕的最小间隔（毫秒） | `3000` |
 

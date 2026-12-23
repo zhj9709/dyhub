@@ -9,6 +9,8 @@
  *   DYHUB_CHROME     Chrome 可执行文件路径（缺省自动探测）
  */
 
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { EventBus } from './pipeline/eventBus.js';
 import { EventDeduplicator } from './pipeline/dedupe.js';
 import { normalize } from './pipeline/normalizer.js';
@@ -28,9 +30,20 @@ async function main() {
   const dedupe = new EventDeduplicator(200_000);
 
   // 2. 采集内核
-  // DYHUB_COLLECTOR=browser（默认）：真实浏览器 + CDP 帧截获，最稳、抗风控（需系统 Chrome/Chromium）
-  // DYHUB_COLLECTOR=lightweight：纯代码 wss 直连，连接快、零浏览器进程，但数据中心/容器 IP 易被风控
-  const kernel = (process.env.DYHUB_COLLECTOR ?? 'browser').toLowerCase();
+  // 默认优先轻量内核：存在签名脚本时纯代码 wss 直连，连接快、零浏览器进程；
+  // 找不到签名脚本或显式指定 browser 时回退浏览器内核（真实浏览器 + CDP 帧截获）。
+  const rawKernel = (process.env.DYHUB_COLLECTOR ?? '').trim().toLowerCase();
+  const signAvailable =
+    existsSync(fileURLToPath(new URL('../third_party/douyin-sign/sign.js', import.meta.url))) &&
+    existsSync(fileURLToPath(new URL('../third_party/douyin-sign/a_bogus.js', import.meta.url)));
+  const kernel =
+    rawKernel === ''
+      ? signAvailable
+        ? 'lightweight'
+        : 'browser'
+      : rawKernel === 'lightweight'
+        ? 'lightweight'
+        : 'browser';
 
   let collector: Collector;
   let browser: BrowserManager | null = null;
@@ -95,6 +108,7 @@ async function main() {
   let wsDispatcher: WsDispatcher | null = null;
   const app = buildApi({
     collector,
+    kernel,
     bus,
     wsClientCount: () => wsDispatcher?.clientCount() ?? 0,
     webhookDispatcher: webhooks,

@@ -37,6 +37,7 @@ const CHAT_ECHO_TIMEOUT_MS = 8000;
 
 export interface ApiDeps {
   collector: Collector;
+  kernel: string;
   bus: EventBus;
   wsClientCount: () => number;
   webhookDispatcher: WebhookDispatcher;
@@ -254,6 +255,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
 
   // ---- 统计 ----
   app.get('/api/stats', async () => ({
+    kernel: deps.kernel,
     uptimeSec: Math.floor((Date.now() - deps.startedAt) / 1000),
     bus: deps.bus.stats(),
     wsClients: deps.wsClientCount(),

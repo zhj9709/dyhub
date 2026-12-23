@@ -321,7 +321,7 @@
 </div>
 
 <footer>
-  <span>DyHub v0.1 · 采集内核：真实浏览器 + CDP 帧截获</span>
+  <span id="kernelLabel">DyHub v0.1 · 采集内核：真实浏览器 + CDP 帧截获</span>
   <span>消费端接入：WS <code>/ws</code> · SSE <code>/api/events</code> · Webhook <code>/api/webhooks</code></span>
 </footer>
 
@@ -333,7 +333,7 @@
     <div class="ov-title" id="ovTitle">正在连接直播间</div>
     <div class="ov-rid" id="ovRid">—</div>
     <div class="ov-steps">
-      <div class="ov-step active" id="ovStep0"><span class="dot"><span class="mini-spin"></span></span>启动浏览器 · 打开直播间页面</div>
+      <div class="ov-step active" id="ovStep0"><span class="dot"><span class="mini-spin"></span></span><span id="ovStep0Text">启动浏览器 · 打开直播间页面</span></div>
       <div class="ov-step" id="ovStep1"><span class="dot"></span>订阅监听弹幕通道</div>
       <div class="ov-step" id="ovStep2"><span class="dot"></span>连接成功，开始采集</div>
     </div>
@@ -357,7 +357,7 @@
     // 其余情况只保留 ASCII 数字（顺带剔除空格、连字符、零宽字符等）
     return s.replace(/\D/g, '');
   }
-  let ws = null, events = 0, rateCounter = 0, testWs = null, testEs = null;
+  let ws = null, events = 0, rateCounter = 0, testWs = null, testEs = null, kernel = 'browser';
   const label = { chat: '弹幕', gift: '礼物', member: '进场', follow: '关注', like: '点赞', room: '统计', roomStatus: '状态', unknown: '其他' };
   const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
   const base = `${location.host}`;
@@ -845,6 +845,11 @@ curl -X POST http://${base}/api/webhooks \\
   async function refresh() {
     try {
       const s = await (await fetch('/api/stats')).json();
+      if (s.kernel) {
+        kernel = s.kernel;
+        const kernelText = kernel === 'lightweight' ? '纯代码直连 wss + X-Bogus 签名' : '真实浏览器 + CDP 帧截获';
+        $('kernelLabel').textContent = `DyHub v0.1 · 采集内核：${kernelText}`;
+      }
       $('stClients').textContent = s.wsClients;
       $('stRooms').textContent = s.rooms.length;
       // 重建"查看房间"下拉选项，保留当前选中
@@ -964,8 +969,11 @@ curl -X POST http://${base}/api/webhooks \\
           if (j === i) s.classList.add(cls === 'done' || cls === 'fail' ? (cls === 'done' ? 'done' : 'fail') : 'active');
         });
       };
+      const lightweight = kernel === 'lightweight';
       $('ovRid').textContent = rid;
       $('ovTitle').textContent = '正在连接直播间';
+      $('ovStep0Text').textContent = lightweight ? '解析直播间 · 生成签名' : '启动浏览器 · 打开直播间页面';
+      $('ovNote').textContent = lightweight ? '正在建立直连通道，通常需要几秒' : '浏览器内核冷启动约需 3~15 秒';
       ovErr.style.display = 'none';
       ovBar.className = 'bar indet';
       ovBar.style.width = '';
