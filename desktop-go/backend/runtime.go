@@ -164,8 +164,16 @@ func NewRuntime() *Runtime {
 		headless = false
 	}
 	browser := NewBrowserManager(executable, headless)
-	kernelEnv := strings.ToLower(os.Getenv("DYHUB_COLLECTOR"))
+	// 默认优先轻量内核：纯 Go wss 直连不启动 Chrome，避免 headless 直播间页面
+	// 约 1GB 的内存占用；找不到签名脚本或显式指定 browser 时才回退浏览器内核。
+	kernelEnv := strings.ToLower(strings.TrimSpace(os.Getenv("DYHUB_COLLECTOR")))
 	if kernelEnv == "" {
+		kernelEnv = "lightweight"
+		if _, err := findSignDir(); err != nil {
+			kernelEnv = "browser"
+		}
+	}
+	if kernelEnv != "lightweight" {
 		kernelEnv = "browser"
 	}
 	collector := NewCollector(accounts, browser, bus, kernelEnv)
@@ -179,10 +187,7 @@ func NewRuntime() *Runtime {
 	if host == "" {
 		host = "0.0.0.0"
 	}
-	kernel := "browser"
-	if kernelEnv == "lightweight" {
-		kernel = "lightweight"
-	}
+	kernel := kernelEnv
 	return &Runtime{
 		Accounts:  accounts,
 		Bus:       bus,
