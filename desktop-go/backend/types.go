@@ -76,6 +76,48 @@ type DanmakuUser struct {
 	Badges   []string         `json:"badges,omitempty"`
 }
 
+// ChatPart 弹幕富文本的一段：文字 / 表情图片 / @用户。
+// 用固定结构体而不是 map[string]any，避免每条历史弹幕占用大量 map 桶内存。
+type ChatPart struct {
+	Type   string `json:"type"`
+	Text   string `json:"text,omitempty"`
+	URL    string `json:"url,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Width  int64  `json:"width,omitempty"`
+	Height int64  `json:"height,omitempty"`
+	UserID string `json:"userId,omitempty"`
+}
+
+// PartsOf 读取 data.parts，兼容内存中的 []ChatPart 与 JSON 解码后的 []any。
+func PartsOf(data map[string]any) []ChatPart {
+	if data == nil {
+		return nil
+	}
+	switch parts := data["parts"].(type) {
+	case []ChatPart:
+		return parts
+	case []any:
+		out := make([]ChatPart, 0, len(parts))
+		for _, p := range parts {
+			obj, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			part := ChatPart{}
+			part.Type, _ = obj["type"].(string)
+			part.Text, _ = obj["text"].(string)
+			part.URL, _ = obj["url"].(string)
+			part.Name, _ = obj["name"].(string)
+			part.UserID, _ = obj["userId"].(string)
+			part.Width = toI64(obj["width"])
+			part.Height = toI64(obj["height"])
+			out = append(out, part)
+		}
+		return out
+	}
+	return nil
+}
+
 type DanmakuEvent struct {
 	ID         string           `json:"id"`
 	RoomID     string           `json:"roomId"`

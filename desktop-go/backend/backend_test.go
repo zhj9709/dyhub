@@ -190,22 +190,25 @@ func TestDecodeNormalizeChatAndGift(t *testing.T) {
 	if ev.Data["content"] != "hello [微笑]!" {
 		t.Errorf("content = %v", ev.Data["content"])
 	}
-	parts, _ := ev.Data["parts"].([]any)
+	parts, _ := ev.Data["parts"].([]ChatPart)
 	if len(parts) != 4 {
 		t.Fatalf("parts = %#v", ev.Data["parts"])
 	}
-	p1 := parts[1].(map[string]any)
-	if p1["type"] != "emote" || p1["url"] != "https://img.example/emote.png" || p1["name"] != "微笑" {
+	p1 := parts[1]
+	if p1.Type != "emote" || p1.URL != "https://img.example/emote.png" || p1.Name != "微笑" {
 		t.Errorf("emote part = %#v", p1)
 	}
-	p2 := parts[2].(map[string]any)
-	if p2["type"] != "mention" || p2["text"] != "@李四" || p2["userId"] != "456" {
+	p2 := parts[2]
+	if p2.Type != "mention" || p2.Text != "@李四" || p2.UserID != "456" {
 		t.Errorf("mention part = %#v", p2)
 	}
-	// JSON 序列化形状检查
+	// JSON 序列化形状检查（整条事件 + parts 分段对象）
 	raw, _ := json.Marshal(ev)
 	if !strings.Contains(string(raw), `"type":"chat"`) || !strings.Contains(string(raw), `"roomId":"708764876300"`) {
 		t.Errorf("json = %s", raw)
+	}
+	if !strings.Contains(string(raw), `"parts":[{"type":"text"`) {
+		t.Errorf("json parts missing: %s", raw)
 	}
 
 	_, giftMsgs := DecodeFrame(encodeFrame("WebcastGiftMessage", 1001, encodeGiftMessage(), false))
@@ -252,7 +255,7 @@ func TestDecodeNormalizeChatAndGift(t *testing.T) {
 		if sev.User == nil || sev.User.Nickname != "张三" {
 			t.Errorf("%s user = %+v", tc.method, sev.User)
 		}
-		if _, ok := sev.Data["parts"].([]any); !ok {
+		if _, ok := sev.Data["parts"].([]ChatPart); !ok {
 			t.Errorf("%s parts missing: %#v", tc.method, sev.Data)
 		}
 		if sev.Data["content"] == "" {

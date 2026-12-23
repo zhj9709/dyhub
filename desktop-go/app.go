@@ -314,26 +314,12 @@ func (app *App) applySnapshot(snap *backend.AppSnapshot) {
 }
 
 func (app *App) applyEvent(ev *backend.DanmakuEvent) {
+	oldHead := app.evHead
 	app.events = append(app.events, ev)
-	if app.evHead > 0 && (app.evHead > 4096 && app.evHead*2 > len(app.events) || len(app.events)-app.evHead > app.rawLimit) {
-		// 裁剪到 rawLimit 以内
-		live := len(app.events) - app.evHead
-		if live > app.rawLimit {
-			app.evHead = len(app.events) - app.rawLimit
-		}
-	}
-	if len(app.events)-app.evHead > app.rawLimit {
+	if live := len(app.events) - app.evHead; live > app.rawLimit {
 		app.evHead = len(app.events) - app.rawLimit
 	}
-	if app.evHead > 4096 && app.evHead*2 > len(app.events) {
-		remaining := copy(app.events, app.events[app.evHead:])
-		app.events = app.events[:remaining]
-		app.evHead = 0
-	}
-	// 丢弃已淘汰的旧事件引用
-	if app.evHead > 0 && app.evHead <= len(app.events) {
-		// 不立即清零，等压缩时一起释放
-	}
+	app.compactEvents(oldHead)
 
 	filter := app.uiFilter()
 	if !app.eventVisible(&filter, ev) {
@@ -342,12 +328,39 @@ func (app *App) applyEvent(ev *backend.DanmakuEvent) {
 	app.visible = append(app.visible, ev)
 	if len(app.visible) > app.visibleLimit {
 		drop := len(app.visible) - app.visibleLimit
+		for i := 0; i < drop; i++ {
+			app.visible[i] = nil
+		}
 		app.visible = app.visible[drop:]
 	}
 	if !app.atEnd {
 		app.unread.Update(func(v int) int { return v + 1 })
 	}
 	app.rebuildFeed()
+}
+
+// compactEvents 释放已淘汰事件引用，并在头部空洞过多时复制到紧凑的新切片。
+// 旧实现只在容量过半时 copy 回去，尾部空槽仍持有事件指针，导致 GC 无法回收。
+func (app *App) compactEvents(oldHead int) {
+	if app.evHead > len(app.events) {
+		app.evHead = len(app.events)
+	}
+	if app.evHead > 4096 && app.evHead*2 > len(app.events) {
+		live := len(app.events) - app.evHead
+		next := make([]*backend.DanmakuEvent, live)
+		copy(next, app.events[app.evHead:])
+		app.events = next
+		app.evHead = 0
+		return
+	}
+	if oldHead < 0 {
+		oldHead = 0
+	}
+	if app.evHead > oldHead {
+		for i := oldHead; i < app.evHead; i++ {
+			app.events[i] = nil
+		}
+	}
 }
 
 func (app *App) liveEvents() []*backend.DanmakuEvent {
@@ -382,14 +395,23 @@ func (app *App) uiFilter() backend.EventFilter {
 func (app *App) rebuildVisible() {
 	filter := app.uiFilter()
 	live := app.liveEvents()
-	vis := make([]*backend.DanmakuEvent, 0, len(live))
-	for _, ev := range live {
-		if app.eventVisible(&filter, ev) {
-			vis = append(vis, ev)
+	// 从尾部倒序扫描：只保留最后 visibleLimit 条，避免为 20 万条原始事件分配临时切片。
+	capHint := len(live)
+	if capHint > app.visibleLimit {
+		capHint = app.visibleLimit
+	}
+	if capHint < 0 {
+		capHint = 0
+	}
+	rev := make([]*backend.DanmakuEvent, 0, capHint)
+	for i := len(live) - 1; i >= 0 && len(rev) < app.visibleLimit; i-- {
+		if app.eventVisible(&filter, live[i]) {
+			rev = append(rev, live[i])
 		}
 	}
-	if len(vis) > app.visibleLimit {
-		vis = vis[len(vis)-app.visibleLimit:]
+	vis := make([]*backend.DanmakuEvent, len(rev))
+	for i := range rev {
+		vis[i] = rev[len(rev)-1-i]
 	}
 	app.visible = vis
 }
@@ -469,10 +491,12 @@ func (app *App) saveUiSettings() {
 }
 
 func (app *App) onRawLimitChanged() {
+	oldHead := app.evHead
 	app.rawLimit = parseLimit(app.rawLimitText.Peek(), defaultRawLimit, maxRawLimit)
 	if live := len(app.liveEvents()); live > app.rawLimit {
 		app.evHead = len(app.events) - app.rawLimit
 	}
+	app.compactEvents(oldHead)
 	app.rebuildVisible()
 	app.rebuildFeed()
 	app.saveUiSettings()

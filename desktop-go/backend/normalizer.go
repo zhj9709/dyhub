@@ -124,49 +124,40 @@ func toDanmakuUser(user *User) *DanmakuUser {
 	return du
 }
 
-// toParts 富文本分段 → JSON 对象数组（emote / mention / text）。
-func toParts(text *Text) []any {
+// toParts 富文本分段 → 结构化分段数组（emote / mention / text）。
+func toParts(text *Text) []ChatPart {
 	if text == nil {
 		return nil
 	}
-	var parts []any
+	var parts []ChatPart
 	for _, piece := range text.Pieces {
 		if piece.ImageValue != nil && piece.ImageValue.Image != nil {
 			image := piece.ImageValue.Image
 			if url := firstURL(image.URLList); url != "" {
-				obj := map[string]any{"type": "emote", "url": url}
+				part := ChatPart{Type: "emote", URL: url, Width: image.Width, Height: image.Height}
 				if image.Content != nil {
-					name := image.Content.Name
-					if name == "" {
-						name = image.Content.AlternativeText
-					}
-					if name != "" {
-						obj["name"] = name
+					part.Name = image.Content.Name
+					if part.Name == "" {
+						part.Name = image.Content.AlternativeText
 					}
 				}
-				if image.Width > 0 {
-					obj["width"] = image.Width
-				}
-				if image.Height > 0 {
-					obj["height"] = image.Height
-				}
-				parts = append(parts, obj)
+				parts = append(parts, part)
 				continue
 			}
 		}
 		if piece.UserValue != nil && piece.UserValue.User != nil {
 			u := piece.UserValue.User
-			obj := map[string]any{"type": "mention", "text": "@" + u.NickName}
+			part := ChatPart{Type: "mention", Text: "@" + u.NickName}
 			if u.IDStr != "" {
-				obj["userId"] = u.IDStr
+				part.UserID = u.IDStr
 			} else if u.ID != 0 {
-				obj["userId"] = strconv.FormatUint(u.ID, 10)
+				part.UserID = strconv.FormatUint(u.ID, 10)
 			}
-			parts = append(parts, obj)
+			parts = append(parts, part)
 			continue
 		}
 		if piece.StringVal != "" {
-			parts = append(parts, map[string]any{"type": "text", "text": piece.StringVal})
+			parts = append(parts, ChatPart{Type: "text", Text: piece.StringVal})
 		}
 	}
 	return parts
@@ -232,17 +223,13 @@ func variantUser(body DecodedBody) *User {
 	return nil
 }
 
-func chatData(m *EmojiChatMessage) (string, []any) {
+func chatData(m *EmojiChatMessage) (string, []ChatPart) {
 	parts := toParts(m.EmojiContent)
 	name := ""
 	for _, p := range parts {
-		if obj, ok := p.(map[string]any); ok {
-			if obj["type"] == "emote" {
-				if n, ok := obj["name"].(string); ok {
-					name = n
-				}
-				break
-			}
+		if p.Type == "emote" {
+			name = p.Name
+			break
 		}
 	}
 	content := m.DefaultContent
@@ -456,17 +443,11 @@ func SummarizeEvent(ev *DanmakuEvent) string {
 		text := content
 		if content == "" {
 			var b strings.Builder
-			if parts, ok := ev.Data["parts"].([]any); ok {
-				for _, p := range parts {
-					if obj, ok := p.(map[string]any); ok {
-						if obj["type"] == "text" {
-							if s, ok := obj["text"].(string); ok {
-								b.WriteString(s)
-							}
-						} else {
-							b.WriteString("[表情]")
-						}
-					}
+			for _, p := range PartsOf(ev.Data) {
+				if p.Type == "text" {
+					b.WriteString(p.Text)
+				} else {
+					b.WriteString("[表情]")
 				}
 			}
 			text = b.String()

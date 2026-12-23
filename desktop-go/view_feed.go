@@ -230,32 +230,24 @@ func (app *App) chatContent(ev *backend.DanmakuEvent) {
 	if b, ok := ev.Data["sticker"].(bool); ok {
 		sticker = b
 	}
-	parts, hasParts := ev.Data["parts"].([]any)
-	if hasParts {
+	parts := backend.PartsOf(ev.Data)
+	if len(parts) > 0 {
 		hasEmote := false
 		for _, p := range parts {
-			if obj, ok := p.(map[string]any); ok {
-				if obj["type"] == "emote" {
-					if url, _ := obj["url"].(string); url != "" {
-						hasEmote = true
-						break
-					}
-				}
+			if p.Type == "emote" && p.URL != "" {
+				hasEmote = true
+				break
 			}
 		}
 		if hasEmote {
 			ui.RichText(func() {
 				for _, p := range parts {
-					obj, ok := p.(map[string]any)
-					if !ok {
-						continue
-					}
-					if obj["type"] == "emote" {
-						if url, _ := obj["url"].(string); url != "" {
-							emojiElement(url, sticker)
+					if p.Type == "emote" {
+						if p.URL != "" {
+							emojiElement(p.URL, sticker)
 						}
-					} else if text, _ := obj["text"].(string); text != "" {
-						ui.Text(text)
+					} else if p.Text != "" {
+						ui.Text(p.Text)
 					}
 				}
 			}).Style(s.Of(s.FontSize(13), s.TextColor(colText), s.LineHeight(1.45)))

@@ -108,21 +108,17 @@ func eventWhat(ev *backend.DanmakuEvent) string {
 		if content != "" {
 			return content
 		}
-		if parts, ok := data["parts"].([]any); ok {
+		if parts := backend.PartsOf(data); len(parts) > 0 {
 			var out strings.Builder
 			for _, p := range parts {
-				obj, ok := p.(map[string]any)
-				if !ok {
-					continue
-				}
-				if obj["type"] == "emote" {
-					name, _ := obj["name"].(string)
+				if p.Type == "emote" {
+					name := p.Name
 					if name == "" {
-						name = "[表情]"
+						name = "表情"
 					}
 					out.WriteString("[" + name + "]")
-				} else if text, _ := obj["text"].(string); text != "" {
-					out.WriteString(text)
+				} else if p.Text != "" {
+					out.WriteString(p.Text)
 				}
 			}
 			return out.String()
@@ -260,17 +256,9 @@ func eventMatchesQuery(ev *backend.DanmakuEvent, needle string) bool {
 			return true
 		}
 	}
-	if parts, ok := ev.Data["parts"].([]any); ok {
-		for _, p := range parts {
-			obj, ok := p.(map[string]any)
-			if !ok {
-				continue
-			}
-			for _, key := range []string{"text", "name"} {
-				if s, ok := obj[key].(string); ok && hit(s) {
-					return true
-				}
-			}
+	for _, p := range backend.PartsOf(ev.Data) {
+		if hit(p.Text) || hit(p.Name) {
+			return true
 		}
 	}
 	return hit(backend.SummarizeEvent(ev))
