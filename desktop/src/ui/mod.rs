@@ -165,6 +165,35 @@ fn emoji_map() -> &'static HashMap<String, String> {
     })
 }
 
+// 历史事件只服务于界面展示与过滤：裁掉 UI 不用的长字段，并去掉纯文本的重复 parts
+// （content 已包含文字与 [表情] 占位符，渲染逻辑会自动回退到 content）。
+fn compact_ui_event(ev: &mut crate::backend::types::DanmakuEvent) {
+    if let Some(user) = ev.user.as_mut() {
+        user.sec_uid = None;
+    }
+    if ev.kind != crate::backend::types::DanmakuEventType::Chat {
+        return;
+    }
+    let Some(obj) = ev.data.as_object_mut() else {
+        return;
+    };
+    let drop_parts = obj
+        .get("parts")
+        .and_then(|v| v.as_array())
+        .map(|parts| {
+            !parts.iter().any(|p| {
+                matches!(
+                    p.get("type").and_then(|v| v.as_str()),
+                    Some("emote") | Some("mention")
+                )
+            })
+        })
+        .unwrap_or(false);
+    if drop_parts {
+        obj.remove("parts");
+    }
+}
+
 fn emoji_img(url: &str, sticker: bool) -> AnyElement {
     let size = if sticker { 48. } else { 20. };
     img(SharedString::from(url.to_string()))
@@ -1081,7 +1110,8 @@ impl DyHubApp {
                 self.snapshot = Some(snap);
                 self.update_connecting(&snap_for_conn);
             }
-            UiMessage::Event(ev) => {
+            UiMessage::Event(mut ev) => {
+                compact_ui_event(&mut ev);
                 let filter = self.ui_filter(cx);
                 let visible = event_visible(&filter, &ev);
                 // 过滤前保留原始事件（默认 10000 条）；过滤后的显示条数在 render_feed 截断
