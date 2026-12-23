@@ -3337,6 +3337,11 @@ impl DyHubApp {
             None => (None, None),
         };
         let timeout = err.as_deref().map(|e| e.contains("超时")).unwrap_or(false);
+        let lightweight = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.kernel.as_str())
+            == Some("lightweight");
         let states: [u8; 3] = match done {
             Some(true) => [2, 2, 2],
             Some(false) => [2, 3, 0],
@@ -3369,7 +3374,7 @@ impl DyHubApp {
                 ),
                 None => (
                     "正在连接直播间".into(),
-                    Some(if self.snapshot.as_ref().map(|s| s.kernel.as_str()) == Some("lightweight") {
+                    Some(if lightweight {
                         "正在建立直连通道，通常需要几秒".into()
                     } else {
                         "浏览器内核冷启动约需 3~15 秒".into()
@@ -3380,7 +3385,11 @@ impl DyHubApp {
                 ),
             };
         let step_labels = [
-            "启动浏览器 · 打开直播间页面",
+            if lightweight {
+                "解析直播间 · 生成签名"
+            } else {
+                "启动浏览器 · 打开直播间页面"
+            },
             "订阅监听弹幕通道",
             "连接成功，开始采集",
         ];
