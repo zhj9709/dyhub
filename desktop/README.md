@@ -29,8 +29,8 @@ cargo build --release --manifest-path desktop/Cargo.toml
 - **事件流细节**：弹幕表情图片、礼物图标与礼物文案按 Web 版方式渲染；用户/主播头像、等级徽章、房间号标签、彩色类型标签与时间均对齐 Web 控制台；支持 `Ctrl+F` 浏览器风格查找（输入即高亮匹配行并显示 `当前 / 总数`，`Enter` / `Shift+Enter` 或上下按钮切换，`Esc` 关闭并清除高亮）。
 - **服务端接口**：内置 axum HTTP 服务，保留原有 REST API 以及 `/ws`（WebSocket）、`/api/events`（SSE）、Webhook 投递（HMAC-SHA256 签名），现有消费端可直接对接。
 - **双采集内核**：
-  - `browser`（默认）：启动系统 Chrome（headless），通过 CDP 旁观直播间 WebSocket 帧，解码 protobuf；支持发送弹幕、直播流地址、截图（API 层）。
-  - `lightweight`：纯代码直连 wss，cookie 链 + `X-Bogus` 签名（通过 `rquickjs` 在独立线程沙箱执行 `third_party/douyin-sign/sign.js`）+ 心跳/ack，连接快、零浏览器进程；需保留 `third_party/douyin-sign/`（AGPL，不修改、不并入 MIT 代码）。
+  - `lightweight`（默认，能找到 `third_party/douyin-sign/sign.js` 时）：纯代码直连 wss，cookie 链 + `X-Bogus` 签名（通过 `rquickjs` 在独立线程沙箱执行 `third_party/douyin-sign/sign.js`）+ 心跳/ack，连接快、零浏览器进程、内存占用低；需保留 `third_party/douyin-sign/`（AGPL，不修改、不并入 MIT 代码）。
+  - `browser`：启动系统 Chrome（headless），通过 CDP 旁观直播间 WebSocket 帧，解码 protobuf；支持发送弹幕、直播流地址、截图（API 层）。单个 headless 直播间页面通常占用约 1GB 内存，仅在需要浏览器专属能力或轻量内核不可用时设置 `DYHUB_COLLECTOR=browser`。
 
 ## 环境变量
 
@@ -38,7 +38,7 @@ cargo build --release --manifest-path desktop/Cargo.toml
 | --- | --- | --- |
 | `DYHUB_PORT` | 管理 API / WS / SSE 端口 | `8758` |
 | `DYHUB_HOST` | 监听地址 | `0.0.0.0` |
-| `DYHUB_COLLECTOR` | 采集内核：`browser` / `lightweight` | `browser` |
+| `DYHUB_COLLECTOR` | 采集内核：`browser` / `lightweight` | `lightweight`（无签名脚本时 `browser`） |
 | `DYHUB_CHROME` | Chrome / Chromium 可执行文件路径 | 自动探测 |
 | `DYHUB_HEADED` | `1` / `true` 时采集 Chrome 开有头模式（调试） | 无头 |
 | `DYHUB_DATA_DIR` | 数据目录（账号 `accounts/`、`rooms.json`、登录资料） | 仓库根目录 `data/`（与 Node 版兼容） |

@@ -24,7 +24,7 @@ struct SignWorker {
     tx: Sender<SignRequest>,
 }
 
-fn find_sign_dir() -> Result<PathBuf> {
+pub(crate) fn find_sign_dir() -> Result<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(dir) = std::env::var("DYHUB_SIGN_DIR") {
         if !dir.trim().is_empty() {
