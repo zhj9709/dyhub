@@ -425,8 +425,13 @@ func (c *Collector) doConnect(roomID, accountID string, token uint64) (RoomInfo,
 	}
 	callbacks := LiveCallbacks{OnMessage: onMessage, OnOpen: onOpen, OnError: onError}
 
+	useLightweight := c.kernel == "lightweight"
+	if c.kernel == "auto" {
+		// auto：游客账号走轻量直连，登录账号走浏览器内核
+		useLightweight = !c.accounts.Status(accountID).HasLogin
+	}
 	var session *SessionHandle
-	if c.kernel == "lightweight" {
+	if useLightweight {
 		light := NewLightweightSession(roomID, cookieOpt, callbacks)
 		session = &SessionHandle{kind: kindLight, light: light, roomID: roomID, startedAt: light.StartedAt}
 	} else {

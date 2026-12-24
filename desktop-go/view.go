@@ -214,8 +214,13 @@ func (app *App) footerView() {
 		ui.Show(func() bool { return app.toastText.Get() != "" }, toastView, func() {
 			ui.Text(func() string {
 				kernel := "真实浏览器 + CDP 帧截获"
-				if sn := app.snap.Get(); sn != nil && sn.Kernel == "lightweight" {
-					kernel = "纯代码直连 wss + X-Bogus 签名"
+				if sn := app.snap.Get(); sn != nil {
+					switch sn.Kernel {
+					case "lightweight":
+						kernel = "纯代码直连 wss + X-Bogus 签名"
+					case "auto":
+						kernel = "自动（游客轻量 / 登录浏览器）"
+					}
 				}
 				return "DyHub v0.1 · 采集内核：" + kernel
 			}).Style(s.FontSize(12), s.TextColor(colMuted))
@@ -272,6 +277,7 @@ func (app *App) renderConnectingOverlay() {
 	spinner := spinners[((tick%4)+4)%4]
 	timeout := strings.Contains(msg, "超时")
 	lightweight := snap != nil && snap.Kernel == "lightweight"
+	autoKernel := snap != nil && snap.Kernel == "auto"
 	var title, note, icon string
 	var iconColor s.Color
 	barFrac := 0.4
@@ -290,6 +296,8 @@ func (app *App) renderConnectingOverlay() {
 		icon, iconColor = spinner, colAccentDark
 		if lightweight {
 			note = "正在建立直连通道，通常需要几秒"
+		} else if autoKernel {
+			note = "游客账号自动轻量直连，登录账号使用浏览器采集"
 		} else {
 			note = "浏览器内核冷启动约需 3~15 秒"
 		}
@@ -301,6 +309,8 @@ func (app *App) renderConnectingOverlay() {
 	stepLabels := [3]string{"启动浏览器 · 打开直播间页面", "订阅监听弹幕通道", "连接成功，开始采集"}
 	if lightweight {
 		stepLabels[0] = "解析直播间 · 生成签名"
+	} else if autoKernel {
+		stepLabels[0] = "建立采集通道"
 	}
 
 	ui.Column().Style(s.Of(

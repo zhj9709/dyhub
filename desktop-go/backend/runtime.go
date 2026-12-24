@@ -164,16 +164,23 @@ func NewRuntime() *Runtime {
 		headless = false
 	}
 	browser := NewBrowserManager(executable, headless)
-	// 默认优先轻量内核：纯 Go wss 直连不启动 Chrome，避免 headless 直播间页面
-	// 约 1GB 的内存占用；找不到签名脚本或显式指定 browser 时才回退浏览器内核。
+	// 默认 auto：游客账号用轻量内核（纯 Go wss 直连，不启动 Chrome、内存低），
+	// 带登录态 Cookie 的账号用浏览器内核（真实浏览器 + CDP，避免轻量内核登录态风控）。
+	// 找不到签名脚本时回退 browser；显式 DYHUB_COLLECTOR 可强制指定。
 	kernelEnv := strings.ToLower(strings.TrimSpace(os.Getenv("DYHUB_COLLECTOR")))
+	_, signErr := findSignDir()
+	signAvailable := signErr == nil
 	if kernelEnv == "" {
-		kernelEnv = "lightweight"
-		if _, err := findSignDir(); err != nil {
+		if signAvailable {
+			kernelEnv = "auto"
+		} else {
 			kernelEnv = "browser"
 		}
-	}
-	if kernelEnv != "lightweight" {
+	} else if kernelEnv == "auto" {
+		if !signAvailable {
+			kernelEnv = "browser"
+		}
+	} else if kernelEnv != "lightweight" {
 		kernelEnv = "browser"
 	}
 	collector := NewCollector(accounts, browser, bus, kernelEnv)
