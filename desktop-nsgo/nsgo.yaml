@@ -1,0 +1,16 @@
+name: DyHub
+id: com.dyhub.desktop
+version: 0.1.0
+copyright: Copyright 2026 DyHub
+icon:
+  png: resources/icon.png
+dev:
+  target: native
+  hot_reload: true
+build:
+  output: dist
+  open: false
+  targets: [windows_x64]
+  installers: true
+windows:
+  publisher: DyHub

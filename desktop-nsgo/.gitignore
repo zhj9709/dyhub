@@ -1,0 +1,4 @@
+.nsgo/
+dist/
+build/
+*.exe
