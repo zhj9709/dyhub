@@ -296,13 +296,87 @@ export function decodeFrame(buf: Uint8Array): { frame: DecodedFrame; messages: R
   };
 }
 
+/**
+ * 宽松解码飘屏弹幕（与 Go 端手写解码一致）：遇到字段 wire type 与声明不一致时跳过该字段，
+ * 而不是像 protobufjs 严格解码那样整条消息抛错（否则会被降级成 unknown 并被控制台默认过滤）。
+ */
+function decodeScreenChatTolerant(method: string, buf: Uint8Array): any | null {
+  const privilege =
+    method === 'WebcastPrivilegeScreenChatMessage' || method === 'WebcastContentOpenPriScreenChatMessage';
+  const r = protobuf.Reader.create(buf);
+  const out: Record<string, any> = {};
+  const num = (v: any): number => (typeof v === 'number' ? v : Number(v));
+  const sub = (name: string, bytes: Uint8Array) => {
+    try {
+      return lookup(name).decode(bytes);
+    } catch {
+      return undefined;
+    }
+  };
+  const text = new TextDecoder();
+  while (r.pos < r.len) {
+    const tag = r.uint32();
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    const want = (expected: number) => wire === expected;
+    if (field === 1) {
+      if (want(2)) out.common = sub('Common', r.bytes());
+      else r.skipType(wire);
+    } else if (field === 2) {
+      if (want(2)) out.user = sub('User', r.bytes());
+      else r.skipType(wire);
+    } else if (!privilege && field === 3) {
+      // 正常布局 f3=screenChatType(varint)，部分旧布局 f3=content(bytes)
+      if (want(0)) out.screenChatType = num(r.uint64());
+      else if (want(2)) out.content = text.decode(r.bytes());
+      else r.skipType(wire);
+    } else if (!privilege && field === 4) {
+      if (want(2)) out.content = text.decode(r.bytes());
+      else r.skipType(wire);
+    } else if (!privilege && field === 5) {
+      if (want(0)) out.priority = num(r.uint64());
+      else r.skipType(wire);
+    } else if (!privilege && field === 30) {
+      if (want(2)) out.rtfContent = sub('Text', r.bytes());
+      else r.skipType(wire);
+    } else if (!privilege && field === 32) {
+      if (want(2)) out.rtfContentV2 = sub('Text', r.bytes());
+      else r.skipType(wire);
+    } else if (privilege && field === 3) {
+      if (want(2)) out.content = text.decode(r.bytes());
+      else r.skipType(wire);
+    } else if (privilege && field === 5) {
+      if (want(0)) out.style = num(r.uint64());
+      else r.skipType(wire);
+    } else if (privilege && field === 6) {
+      if (want(0)) out.activityDanmuBackground = num(r.uint64());
+      else r.skipType(wire);
+    } else if (privilege && field === 7) {
+      if (want(2)) out.rtfContent = sub('Text', r.bytes());
+      else r.skipType(wire);
+    } else if (privilege && field === 8) {
+      if (want(2)) out.rtfContentV2 = sub('Text', r.bytes());
+      else r.skipType(wire);
+    } else {
+      r.skipType(wire);
+    }
+  }
+  return out;
+}
+
 /** 解码单个消息体（按 method 匹配具体类型） */
 export function decodeMessageBody(msg: RawProtoMessage): DecodedMessage | null {
   const typeName = MESSAGE_TYPES[msg.method];
   if (!typeName) return null;
   try {
-    const Type = lookup(typeName);
-    const body = Type.decode(msg.payload);
+    // 飘屏消息始终用宽松解码：兼容不同版本的字段布局，避免严格 schema 静默丢字段或抛错
+    const body =
+      msg.method === 'WebcastScreenChatMessage' ||
+      msg.method === 'WebcastPrivilegeScreenChatMessage' ||
+      msg.method === 'WebcastContentOpenPriScreenChatMessage'
+        ? decodeScreenChatTolerant(msg.method, msg.payload)
+        : lookup(typeName).decode(msg.payload);
+    if (!body) return null;
     return { method: msg.method, msgId: msg.msgId, body };
   } catch {
     return null;

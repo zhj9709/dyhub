@@ -101,6 +101,7 @@
   /* 用户等级徽标：财富/荣誉等级（单号前那个数字）与粉丝团等级；字段缺失时不渲染 */
   .lv { flex: 0 0 auto; align-self: center; font-size: 10px; line-height: 1; padding: 2px 5px; border-radius: 4px; font-weight: 700; font-variant-numeric: tabular-nums; }
   .lv-pay { background: #fff3cc; color: #8a5a00; border: 1px solid #f0d089; }
+  .lv-screen { background: #fff0e0; color: #a85500; border: 1px solid #f2c28f; }
   .lv-fans { background: #ffe9db; color: #9c4f16; border: 1px solid #f2cbaf; }
   /* 等级隐藏：用户在抖音开启了隐私设置，等级下发为 0 */
   .lv-hidden { background: #f2f2f0; color: #8a8a90; border: 1px solid #e0e0dc; }
@@ -794,8 +795,9 @@ curl -X POST http://${base}/api/webhooks \\
     el.dataset.diamond = String(ev.data?.diamondCount ?? 0);
     const tm = new Date(ev.receivedAt || Date.now()).toLocaleTimeString('zh-CN', { hour12: false });
     const avatarHtml = avatarHTML(ev.user);
-    const screenChip = ev.type === 'chat' && ev.data?.screenChat
-      ? `<span class="lv lv-pay" title="飘屏弹幕">${ev.data.privilege ? '特权飘屏' : '飘屏'}</span>`
+    const isScreenChat = ev.type === 'chat' && (ev.data?.screenChat || /ScreenChatMessage$/.test(ev.rawMethod || ''));
+    const screenChip = isScreenChat
+      ? `<span class="lv lv-screen" title="飘屏弹幕">${ev.data?.privilege ? '特权飘屏' : '飘屏'}</span>`
       : '';
     el.innerHTML = `<span class="tag ${ev.type}">${label[ev.type] || ev.type}</span>${screenChip}<span class="roompill">${escapeHtml(String(ev.roomId))}</span>${avatarHtml}<span class="who">${escapeHtml(who)}</span>${levelChips(ev.user)}<span class="what">${what}</span><span class="tm">${tm}</span>`;
     if (rowHidden(el)) el.classList.add('lv-hide');

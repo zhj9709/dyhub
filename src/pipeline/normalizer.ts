@@ -154,8 +154,14 @@ export function normalize(msg: RawProtoMessage, meta: { roomId: string }): Danma
   }
 
   const body = decoded.body;
+  // 与 Go 端一致：outer msgId 缺失或为 0 时生成唯一 id，避免去重器把后续消息误判为重复
+  const rawId = msg.msgId || decoded.msgId;
+  const baseId =
+    rawId && rawId !== '0'
+      ? rawId
+      : `${meta.roomId}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
   const base = {
-    id: msg.msgId || decoded.msgId,
+    id: baseId,
     roomId: meta.roomId,
     platform: 'douyin' as const,
     ts: createTime(body),
