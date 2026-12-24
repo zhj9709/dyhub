@@ -28,6 +28,15 @@ var spinnerUpSVGBytes []byte
 //go:embed assets/spinner-down.svg
 var spinnerDownSVGBytes []byte
 
+//go:embed assets/chevron-up.svg
+var chevronUpSVGBytes []byte
+
+//go:embed assets/chevron-down.svg
+var chevronDownSVGBytes []byte
+
+//go:embed assets/x.svg
+var xSVGBytes []byte
+
 var (
 	assetsOnce     sync.Once
 	logoBitmap     *ui.Bitmap
@@ -35,6 +44,9 @@ var (
 	arrowDownSVG   *ui.SVG
 	spinnerUpSVG   *ui.SVG
 	spinnerDownSVG *ui.SVG
+	chevronUpSVG   *ui.SVG
+	chevronDownSVG *ui.SVG
+	closeSVG       *ui.SVG
 	emojiImages    map[string]string
 )
 
@@ -45,6 +57,9 @@ func initAssets() {
 		arrowDownSVG, _ = ui.ParseSVG(arrowDownSVGBytes)
 		spinnerUpSVG, _ = ui.ParseSVG(spinnerUpSVGBytes)
 		spinnerDownSVG, _ = ui.ParseSVG(spinnerDownSVGBytes)
+		chevronUpSVG, _ = ui.ParseSVG(chevronUpSVGBytes)
+		chevronDownSVG, _ = ui.ParseSVG(chevronDownSVGBytes)
+		closeSVG, _ = ui.ParseSVG(xSVGBytes)
 		emojiImages = parseEmojiMap(emojiJS)
 	})
 }

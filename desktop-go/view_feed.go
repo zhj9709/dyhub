@@ -78,9 +78,7 @@ func (app *App) feedView() {
 		ui.Box().Style(s.Of(
 			s.Position(s.Absolute), s.Top(12), s.Right(40), s.ZIndex(20),
 		)).Children(func() {
-			ui.FindBar(app.findOpen, app.findQuery, func() int {
-				return app.findCount.Get()
-			}, app.findCurrent)
+			app.findBarView()
 		})
 
 		// 回到底部按钮 + 未读角标
