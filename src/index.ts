@@ -30,8 +30,9 @@ async function main() {
   const dedupe = new EventDeduplicator(200_000);
 
   // 2. 采集内核
-  // 默认优先轻量内核：存在签名脚本时纯代码 wss 直连，连接快、零浏览器进程；
-  // 找不到签名脚本或显式指定 browser 时回退浏览器内核（真实浏览器 + CDP 帧截获）。
+  // 默认 auto：游客账号用轻量内核（游客 cookie 链 + wss 直连，连接快、低资源），
+  // 带登录态 Cookie 的账号用浏览器内核（真实浏览器 + CDP，避免轻量内核登录态风控）。
+  // 找不到签名脚本时回退 browser；显式 DYHUB_COLLECTOR=browser/lightweight 可强制指定。
   const rawKernel = (process.env.DYHUB_COLLECTOR ?? '').trim().toLowerCase();
   const signAvailable =
     existsSync(fileURLToPath(new URL('../third_party/douyin-sign/sign.js', import.meta.url))) &&
@@ -39,11 +40,13 @@ async function main() {
   const kernel =
     rawKernel === ''
       ? signAvailable
-        ? 'lightweight'
+        ? 'auto'
         : 'browser'
       : rawKernel === 'lightweight'
         ? 'lightweight'
-        : 'browser';
+        : rawKernel === 'auto' && signAvailable
+          ? 'auto'
+          : 'browser';
 
   let collector: Collector;
   let browser: BrowserManager | null = null;
@@ -61,45 +64,54 @@ async function main() {
     });
   };
 
-  if (kernel === 'lightweight') {
-    const { LightweightSession } = await import('./collector/lightweightSession.js');
-    collector = new Collector({
-      createSession: (roomId, cookie) =>
-        new LightweightSession(roomId, {
-          onMessage: (msg, meta) => {
-            const ev = normalize(msg, meta);
-            if (!ev) return;
-            if (dedupe.isDuplicate(ev.id)) return;
-            bus.publish(ev);
-          },
-          onError: (err) => console.error(`[dyhub] 房间 ${roomId} 采集错误:`, err.message),
-          cookie,
-        }),
-      onMessage: () => {},
-      onStatusChange,
-    });
-    console.log('[dyhub] 采集内核: lightweight（纯代码直连，连接快 / 低资源）');
-  } else {
-    // DYHUB_HEADED：仅当显式等于 "1" / "true"（不区分大小写）时开启有头模式，其余一律无头。
-    // 注意不能用 !process.env.DYHUB_HEADED：环境变量字符串 "0" / "false" 也是 truthy，会误开有头导致无 XServer 崩溃。
-    const headed = ['1', 'true'].includes((process.env.DYHUB_HEADED ?? '').trim().toLowerCase());
+  // DYHUB_HEADED：仅当显式等于 "1" / "true"（不区分大小写）时开启有头模式，其余一律无头。
+  // 注意不能用 !process.env.DYHUB_HEADED：环境变量字符串 "0" / "false" 也是 truthy，会误开有头导致无 XServer 崩溃。
+  const headed = ['1', 'true'].includes((process.env.DYHUB_HEADED ?? '').trim().toLowerCase());
+  if (kernel === 'browser' || kernel === 'auto') {
     browser = new BrowserManager({
       executablePath: process.env.DYHUB_CHROME || undefined,
       headless: !headed,
     });
-    await browser.init();
-    console.log(`[dyhub] 采集内核: browser（headless=${!headed}）`);
-    collector = new Collector({
-      browser,
-      onMessage: (msg, meta) => {
-        const ev = normalize(msg, meta);
-        if (!ev) return;
-        if (dedupe.isDuplicate(ev.id)) return;
-        bus.publish(ev);
-      },
-      onStatusChange,
-    });
   }
+  if (kernel === 'browser') {
+    await browser!.init();
+    console.log(`[dyhub] 采集内核: browser（headless=${!headed}）`);
+  } else if (kernel === 'lightweight') {
+    console.log('[dyhub] 采集内核: lightweight（纯代码直连，连接快 / 低资源）');
+  } else {
+    console.log('[dyhub] 采集内核: auto（游客 lightweight / 登录账号 browser）');
+  }
+
+  const createLightweightSession =
+    kernel === 'browser'
+      ? undefined
+      : await (async () => {
+          const { LightweightSession } = await import('./collector/lightweightSession.js');
+          return (roomId: string, cookie?: string) =>
+            new LightweightSession(roomId, {
+              onMessage: (msg, meta) => {
+                const ev = normalize(msg, meta);
+                if (!ev) return;
+                if (dedupe.isDuplicate(ev.id)) return;
+                bus.publish(ev);
+              },
+              onError: (err) => console.error(`[dyhub] 房间 ${roomId} 采集错误:`, err.message),
+              cookie,
+            });
+        })();
+
+  collector = new Collector({
+    kernel,
+    browser: browser ?? undefined,
+    createSession: createLightweightSession,
+    onMessage: (msg, meta) => {
+      const ev = normalize(msg, meta);
+      if (!ev) return;
+      if (dedupe.isDuplicate(ev.id)) return;
+      bus.publish(ev);
+    },
+    onStatusChange,
+  });
 
   // 3. 分发层
   const webhooks = new WebhookDispatcher(bus);

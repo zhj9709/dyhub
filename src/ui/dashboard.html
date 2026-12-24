@@ -849,7 +849,11 @@ curl -X POST http://${base}/api/webhooks \\
       const s = await (await fetch('/api/stats')).json();
       if (s.kernel) {
         kernel = s.kernel;
-        const kernelText = kernel === 'lightweight' ? '纯代码直连 wss + X-Bogus 签名' : '真实浏览器 + CDP 帧截获';
+        const kernelText = kernel === 'lightweight'
+          ? '纯代码直连 wss + X-Bogus 签名'
+          : kernel === 'auto'
+            ? '自动（游客轻量 / 登录浏览器）'
+            : '真实浏览器 + CDP 帧截获';
         $('kernelLabel').textContent = `DyHub v0.1 · 采集内核：${kernelText}`;
       }
       $('stClients').textContent = s.wsClients;
@@ -972,10 +976,19 @@ curl -X POST http://${base}/api/webhooks \\
         });
       };
       const lightweight = kernel === 'lightweight';
+      const auto = kernel === 'auto';
       $('ovRid').textContent = rid;
       $('ovTitle').textContent = '正在连接直播间';
-      $('ovStep0Text').textContent = lightweight ? '解析直播间 · 生成签名' : '启动浏览器 · 打开直播间页面';
-      $('ovNote').textContent = lightweight ? '正在建立直连通道，通常需要几秒' : '浏览器内核冷启动约需 3~15 秒';
+      $('ovStep0Text').textContent = lightweight
+        ? '解析直播间 · 生成签名'
+        : auto
+          ? '建立采集通道'
+          : '启动浏览器 · 打开直播间页面';
+      $('ovNote').textContent = lightweight
+        ? '正在建立直连通道，通常需要几秒'
+        : auto
+          ? '游客账号自动轻量直连，登录账号使用浏览器采集'
+          : '浏览器内核冷启动约需 3~15 秒';
       ovErr.style.display = 'none';
       ovBar.className = 'bar indet';
       ovBar.style.width = '';

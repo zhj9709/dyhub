@@ -115,10 +115,12 @@ docker run -d -p 8757:8757 -e DYHUB_COOKIE="ttwid=xxx; sessionid_ss=xxx" dyhub
 
 ## 两种采集内核的注入方式
 
+默认 `DYHUB_COLLECTOR=auto`：游客账号使用轻量内核，带登录态 Cookie 的账号自动使用浏览器内核。
+
 | 内核 | 注入方式 |
 |------|---------|
-| **轻量内核**（`DYHUB_COLLECTOR=lightweight`） | Cookie 拼入 wss 握手 HTTP 头，webcast 服务端据此判断登录态并推送礼物事件 |
-| **浏览器内核**（`DYHUB_COLLECTOR=browser`） | Cookie 通过 `context.addCookies` 注入浏览器上下文，页面以登录态加载，页面内 webcast wss 自动携带登录 Cookie |
+| **轻量内核**（游客账号默认 / `DYHUB_COLLECTOR=lightweight`） | Cookie 拼入 wss 握手 HTTP 头，webcast 服务端据此判断登录态并推送礼物事件 |
+| **浏览器内核**（登录账号默认 / `DYHUB_COLLECTOR=browser`） | Cookie 通过 `context.addCookies` 注入浏览器上下文，页面以登录态加载，页面内 webcast wss 自动携带登录 Cookie |
 
 两种内核均支持上述两种配置方式。
 

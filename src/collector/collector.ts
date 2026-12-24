@@ -55,9 +55,11 @@ export interface RoomInfo {
 export type ConnectStep = 'launching' | 'listening' | 'live' | 'error';
 
 export interface CollectorOptions {
-  /** 浏览器内核：BrowserManager（DYHUB_COLLECTOR=browser 时必填） */
+  /** 采集内核：browser / lightweight / auto（auto 按账号是否登录在两者间切换，缺省按可用性判断） */
+  kernel?: string;
+  /** 浏览器内核：BrowserManager（browser 或 auto 模式必填） */
   browser?: BrowserManager;
-  /** 轻量内核：会话工厂（DYHUB_COLLECTOR=lightweight 时必填） */
+  /** 轻量内核：会话工厂（lightweight 或 auto 模式必填） */
   createSession?: (roomId: string, cookie?: string) => SessionLike;
   /** 采集到原始消息的回调（交给管道标准化） */
   onMessage: (msg: RawProtoMessage, meta: { roomId: string }) => void;
@@ -86,6 +88,7 @@ export class Collector {
   private roomAccounts = new Map<string, string>();
   private readonly browser?: BrowserManager;
   private readonly createSession?: (roomId: string, cookie?: string) => SessionLike;
+  private readonly kernel: string;
   private readonly onMessage: CollectorOptions['onMessage'];
   private readonly onStatusChange?: CollectorOptions['onStatusChange'];
   /** 每房间上次已知状态，用于轮询去重 */
@@ -96,6 +99,7 @@ export class Collector {
   constructor(opts: CollectorOptions) {
     this.browser = opts.browser;
     this.createSession = opts.createSession;
+    this.kernel = opts.kernel ?? (opts.createSession ? 'lightweight' : 'browser');
     this.onMessage = opts.onMessage;
     this.onStatusChange = opts.onStatusChange;
     if (this.onStatusChange) {
@@ -226,8 +230,13 @@ export class Collector {
     setProgress('launching');
     // 确定本房间使用的 cookie：来自绑定账号的 cookie
     const cookie = accountStore.getAccountCookieStr(accountId) || undefined;
-    const session = this.createSession
-      ? this.createSession(roomId, cookie)
+    // auto 模式：游客账号走轻量内核，带登录态 Cookie 的账号走浏览器内核
+    const useLightweight =
+      this.kernel === 'lightweight' ||
+      (this.kernel === 'auto' && !accountStore.getAccountStatus(accountId).hasLogin) ||
+      (!this.browser && !!this.createSession);
+    const session = useLightweight
+      ? this.createSession!(roomId, cookie)
       : await this.createBrowserSession(roomId, cookie);
     this.sessions.set(roomId, session);
     this.persistRooms();
