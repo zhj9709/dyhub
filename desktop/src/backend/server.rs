@@ -38,33 +38,66 @@ fn status_from_code(code: u16) -> StatusCode {
     StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+/// 绑定管理 API：首选端口不可用时回退到系统分配的随机可用端口。
+/// 返回监听器、实际端口，以及回退时的首选端口错误（用于日志）。
+async fn bind_server_listener(
+    host: &str,
+    preferred: u16,
+) -> Result<(tokio::net::TcpListener, u16, Option<std::io::Error>), std::io::Error> {
+    match tokio::net::TcpListener::bind((host, preferred)).await {
+        Ok(listener) => {
+            let port = listener.local_addr().map(|a| a.port()).unwrap_or(preferred);
+            Ok((listener, port, None))
+        }
+        Err(err) => {
+            let listener = tokio::net::TcpListener::bind((host, 0)).await?;
+            let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+            Ok((listener, port, Some(err)))
+        }
+    }
+}
+
 pub async fn serve(app: BackendHandle) {
-    let (host, port) = {
+    let (host, preferred) = {
         let s = app.server.lock().unwrap();
         (s.host.clone(), s.port)
     };
-    let addr = format!("{}:{}", host, port);
-    match tokio::net::TcpListener::bind(&addr).await {
-        Ok(listener) => {
+    let (listener, port, fallback_error) = match bind_server_listener(&host, preferred).await {
+        Ok(bound) => bound,
+        Err(e) => {
             {
                 let mut s = app.server.lock().unwrap();
-                s.status = "running".to_string();
-                s.error = None;
-            }
-            crate::backend::log(format!("[dyhub] 管理台就绪: http://{}:{}", host, port));
-            let router = build_router(app.clone());
-            if let Err(e) = axum::serve(listener, router).await {
-                let mut s = app.server.lock().unwrap();
                 s.status = "error".to_string();
-                s.error = Some(format!("服务异常退出: {}", e));
+                s.error = Some(format!(
+                    "端口 {} 监听失败（随机端口回退也失败）: {}",
+                    preferred, e
+                ));
             }
+            crate::backend::log(format!(
+                "[dyhub] 管理 API 端口 {} 监听失败，随机端口回退也失败: {}",
+                preferred, e
+            ));
+            return;
         }
-        Err(e) => {
-            let mut s = app.server.lock().unwrap();
-            s.status = "error".to_string();
-            s.error = Some(format!("端口 {} 监听失败: {}", port, e));
-            crate::backend::log(format!("[dyhub] 管理 API 启动失败: {}", e));
-        }
+    };
+    if let Some(e) = fallback_error {
+        crate::backend::log(format!(
+            "[dyhub] 端口 {} 不可用（{}），已改用随机端口 {}",
+            preferred, e, port
+        ));
+    }
+    {
+        let mut s = app.server.lock().unwrap();
+        s.port = port;
+        s.status = "running".to_string();
+        s.error = None;
+    }
+    crate::backend::log(format!("[dyhub] 管理台就绪: http://{}:{}", host, port));
+    let router = build_router(app.clone());
+    if let Err(e) = axum::serve(listener, router).await {
+        let mut s = app.server.lock().unwrap();
+        s.status = "error".to_string();
+        s.error = Some(format!("服务异常退出: {}", e));
     }
 }
 
@@ -674,4 +707,48 @@ async fn ws_connection(socket: WebSocket, app: BackendHandle, q: HashMap<String,
     }
     drop(out_tx);
     let _ = writer.await;
+}
+
+#[cfg(test)]
+mod port_fallback_tests {
+    use super::bind_server_listener;
+
+    #[tokio::test]
+    async fn falls_back_when_preferred_port_busy() {
+        let busy = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let busy_port = busy.local_addr().unwrap().port();
+
+        let (listener, port, fallback) = bind_server_listener("127.0.0.1", busy_port)
+            .await
+            .unwrap();
+        assert!(fallback.is_some());
+        assert_ne!(port, busy_port);
+        assert_eq!(listener.local_addr().unwrap().port(), port);
+    }
+
+    #[tokio::test]
+    async fn uses_preferred_port_when_free() {
+        let probe = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let free_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let (listener, port, fallback) = bind_server_listener("127.0.0.1", free_port)
+            .await
+            .unwrap();
+        assert!(fallback.is_none());
+        assert_eq!(port, free_port);
+        assert_eq!(listener.local_addr().unwrap().port(), free_port);
+    }
+
+    #[tokio::test]
+    async fn zero_preferred_port_binds_random() {
+        let (listener, port, fallback) = bind_server_listener("127.0.0.1", 0).await.unwrap();
+        assert!(fallback.is_none());
+        assert!(port > 0);
+        assert_eq!(listener.local_addr().unwrap().port(), port);
+    }
 }

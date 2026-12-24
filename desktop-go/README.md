@@ -28,7 +28,7 @@ go tool mygo build
 go test ./...
 ```
 
-默认监听 `8758`（Node 版默认 `8757`），可与 Node 服务同时运行；需要调整时设置 `DYHUB_PORT`。首次启动可能弹出 Windows 防火墙提示（默认监听 `0.0.0.0:8758`，供局域网 / OBS 消费端接入）；只在本机使用可设 `DYHUB_HOST=127.0.0.1`。
+首选监听 `8758`（Node 版默认 `8757`），可与 Node 服务同时运行；需要调整时设置 `DYHUB_PORT`，首选端口被占用时自动回退到系统分配的随机可用端口（实际地址显示在「对接演示」页）。首次启动可能弹出 Windows 防火墙提示（默认监听 `0.0.0.0:8758`，供局域网 / OBS 消费端接入）；只在本机使用可设 `DYHUB_HOST=127.0.0.1`。
 
 ## 功能
 
@@ -49,7 +49,7 @@ go test ./...
 
 | 变量 | 说明 | 默认 |
 | --- | --- | --- |
-| `DYHUB_PORT` | 管理 API / WS / SSE 端口 | `8758` |
+| `DYHUB_PORT` | 管理 API / WS / SSE 首选端口（被占用时自动回退到随机可用端口；设为 `0` 直接使用随机端口） | `8758` |
 | `DYHUB_HOST` | 监听地址 | `0.0.0.0` |
 | `DYHUB_COLLECTOR` | 采集内核：`auto`（游客 `lightweight` / 登录 `browser`）/ `browser` / `lightweight` | `auto`（无签名脚本时 `browser`） |
 | `DYHUB_CHROME` | Chrome / Chromium 可执行文件路径 | 自动探测 |

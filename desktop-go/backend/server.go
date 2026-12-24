@@ -56,26 +56,45 @@ func statusFromCode(code int) int {
 	return http.StatusInternalServerError
 }
 
+func listenServer(host string, port uint16) (net.Listener, error) {
+	return net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+}
+
 // Serve 监听并启动 HTTP/WS/SSE 服务。
+// 首选端口被占用或不可用时，自动回退到系统分配的随机可用端口。
 func (rt *Runtime) Serve() {
 	rt.serverMu.Lock()
-	host, port := rt.server.Host, rt.server.Port
+	host, preferred := rt.server.Host, rt.server.Port
 	rt.serverMu.Unlock()
-	addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
-	ln, err := net.Listen("tcp", addr)
+
+	port := preferred
+	ln, err := listenServer(host, port)
 	if err != nil {
-		rt.serverMu.Lock()
-		rt.server.Status = "error"
-		rt.server.Error = fmt.Sprintf("端口 %d 监听失败: %v", port, err)
-		rt.serverMu.Unlock()
-		Log("[dyhub] 管理 API 启动失败: %v", err)
-		return
+		fallback, fallbackErr := listenServer(host, 0)
+		if fallbackErr != nil {
+			rt.serverMu.Lock()
+			rt.server.Status = "error"
+			rt.server.Error = fmt.Sprintf("端口 %d 监听失败（随机端口回退也失败）: %v", preferred, fallbackErr)
+			rt.serverMu.Unlock()
+			Log("[dyhub] 管理 API 端口 %d 监听失败，随机端口回退也失败: %v", preferred, fallbackErr)
+			return
+		}
+		ln = fallback
+		port = 0
+		Log("[dyhub] 端口 %d 不可用（%v），已改用随机端口", preferred, err)
 	}
+
+	actual := port
+	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok && tcpAddr.Port > 0 && tcpAddr.Port <= 65535 {
+		actual = uint16(tcpAddr.Port)
+	}
+
 	rt.serverMu.Lock()
+	rt.server.Port = actual
 	rt.server.Status = "running"
 	rt.server.Error = ""
 	rt.serverMu.Unlock()
-	Log("[dyhub] 管理台就绪: http://%s:%d", host, port)
+	Log("[dyhub] 管理台就绪: http://%s:%d", host, actual)
 	mux := rt.routes()
 	srv := &http.Server{Handler: mux}
 	rt.serverMu.Lock()
