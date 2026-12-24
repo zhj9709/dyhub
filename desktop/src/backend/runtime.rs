@@ -105,20 +105,24 @@ impl BackendHandle {
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
             .unwrap_or(false);
         let browser = Arc::new(BrowserManager::new(executable, headless));
-        // 默认优先轻量内核：纯代码 wss 直连不启动 Chrome，避免 headless
-        // 直播间页面约 1GB 的内存占用；找不到签名脚本或显式指定 browser 时才回退。
+        // 默认 auto：游客账号用轻量内核（纯代码 wss 直连，不启动 Chrome、内存低），
+        // 带登录态 Cookie 的账号用浏览器内核（真实浏览器 + CDP，避免登录态轻量直连风控）。
+        // 找不到签名脚本时回退 browser；显式 DYHUB_COLLECTOR 可强制指定。
         let raw_kernel = std::env::var("DYHUB_COLLECTOR")
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
+        let sign_available = super::sign::find_sign_dir().is_ok();
         let kernel_env = if raw_kernel.is_empty() {
-            if super::sign::find_sign_dir().is_ok() {
-                "lightweight".to_string()
+            if sign_available {
+                "auto".to_string()
             } else {
                 "browser".to_string()
             }
         } else if raw_kernel == "lightweight" {
             "lightweight".to_string()
+        } else if raw_kernel == "auto" && sign_available {
+            "auto".to_string()
         } else {
             "browser".to_string()
         };

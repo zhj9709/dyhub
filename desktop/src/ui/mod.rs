@@ -3337,11 +3337,9 @@ impl DyHubApp {
             None => (None, None),
         };
         let timeout = err.as_deref().map(|e| e.contains("超时")).unwrap_or(false);
-        let lightweight = self
-            .snapshot
-            .as_ref()
-            .map(|s| s.kernel.as_str())
-            == Some("lightweight");
+        let kernel_mode = self.snapshot.as_ref().map(|s| s.kernel.as_str());
+        let lightweight = kernel_mode == Some("lightweight");
+        let auto_kernel = kernel_mode == Some("auto");
         let states: [u8; 3] = match done {
             Some(true) => [2, 2, 2],
             Some(false) => [2, 3, 0],
@@ -3376,6 +3374,8 @@ impl DyHubApp {
                     "正在连接直播间".into(),
                     Some(if lightweight {
                         "正在建立直连通道，通常需要几秒".into()
+                    } else if auto_kernel {
+                        "游客账号自动轻量直连，登录账号使用浏览器采集".into()
                     } else {
                         "浏览器内核冷启动约需 3~15 秒".into()
                     }),
@@ -3387,6 +3387,8 @@ impl DyHubApp {
         let step_labels = [
             if lightweight {
                 "解析直播间 · 生成签名"
+            } else if auto_kernel {
+                "建立采集通道"
             } else {
                 "启动浏览器 · 打开直播间页面"
             },
@@ -4065,6 +4067,7 @@ impl DyHubApp {
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let kernel_label = match self.snapshot.as_ref().map(|s| s.kernel.as_str()) {
             Some("lightweight") => "纯代码直连 wss + X-Bogus 签名",
+            Some("auto") => "自动（游客轻量 / 登录浏览器）",
             _ => "真实浏览器 + CDP 帧截获",
         };
         let left = if let Some((kind, text)) = &self.toast {

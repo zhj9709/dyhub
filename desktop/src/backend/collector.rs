@@ -501,7 +501,13 @@ impl Collector {
             on_error,
         };
 
-        let session: Arc<SessionHandle> = if self.kernel == "lightweight" {
+        // auto：游客账号走轻量直连，登录账号走浏览器内核
+        let use_lightweight = match self.kernel.as_str() {
+            "lightweight" => true,
+            "auto" => !self.accounts.lock().unwrap().status(account_id).has_login,
+            _ => false,
+        };
+        let session: Arc<SessionHandle> = if use_lightweight {
             let light = LightweightSession::new(room_id.to_string(), cookie_opt.clone(), callbacks);
             Arc::new(SessionHandle::Light(light))
         } else {
