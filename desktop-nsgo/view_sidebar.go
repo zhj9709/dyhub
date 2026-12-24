@@ -693,9 +693,9 @@ func (app *App) filtersSection() core.Node {
 		chips = append(chips, chipCheck(app.typeChecked[idx], kind.Label(), app.onFilterChanged))
 	}
 	thresholds := []core.Node{
-		app.thresholdPill("财富 ≥", "", app.minPay, 0, 44),
-		app.thresholdPill("粉丝团 ≥", "", app.minFans, 1, 44),
-		app.thresholdPill("礼物 ≥", "钻", app.minDiamond, 2, 58),
+		app.thresholdPill("财富 ≥", "", app.minPay, 0, 30),
+		app.thresholdPill("粉丝团 ≥", "", app.minFans, 1, 30),
+		app.thresholdPill("礼物 ≥", "钻", app.minDiamond, 2, 42),
 		chipCheck(app.includeHidden, "含等级隐藏", app.onFilterChanged),
 		core.Text{Content: "0 = 不过滤", Style: core.Style{FontSize: 10, Color: colMuted}},
 	}
@@ -710,9 +710,11 @@ func (app *App) filtersSection() core.Node {
 	)
 }
 
-func (app *App) thresholdPill(label, suffix string, sig *core.Signal[string], which int, width core.Points) core.Node {
+func (app *App) thresholdPill(label, suffix string, sig *core.Signal[string], which int, inputWidth core.Points) core.Node {
+	const pillGap core.Points = 8
+	const spinWidth core.Points = 14
 	in := compactInput(sig, "0", app.onFilterChanged, nil)
-	in.Style.Width = core.Pt(width)
+	in.Style.Width = core.Pt(inputWidth)
 	in.Style.Height = core.Pt(20)
 
 	spinBtn := func(up bool, delta int64) core.Node {
@@ -735,20 +737,20 @@ func (app *App) thresholdPill(label, suffix string, sig *core.Signal[string], wh
 		}
 	}
 	spinColumn := v(core.Style{
-		Position: core.Absolute, Right: core.Pt(0), Top: core.Pt(0), Bottom: core.Pt(0), Width: core.Pt(14),
+		Width: core.Pt(spinWidth), Height: core.Pt(20), Direction: core.Column,
 		Background: colTransparent,
 	}, spinBtn(true, 1), spinBtn(false, -1))
 	spinColumn.StyleFunc = func() core.Style {
-		opacity := float32(0)
+		opacity := float32(0.55)
 		if app.hoveredThresh.Get() == which {
 			opacity = 1
 		}
 		return core.Style{Opacity: core.Alpha(opacity)}
 	}
 
-	fieldBox := v(core.Style{Width: core.Pt(width), AlignItems: core.AlignCenter, Position: core.Relative},
-		in, spinColumn,
-	)
+	fieldBox := h(core.Style{
+		AlignItems: core.AlignCenter, Gap: pillGap, Width: core.Pt(inputWidth + pillGap + spinWidth),
+	}, in, spinColumn)
 	fieldBox.OnMouseEnter = func(core.MouseEvent) { app.hoveredThresh.Set(which) }
 	fieldBox.OnMouseLeave = func(core.MouseEvent) {
 		if app.hoveredThresh.Get() == which {
@@ -764,7 +766,7 @@ func (app *App) thresholdPill(label, suffix string, sig *core.Signal[string], wh
 		children = append(children, core.Text{Content: suffix, Style: core.Style{FontSize: 12, Color: colText}})
 	}
 	return h(core.Style{
-		AlignItems: core.AlignCenter, Gap: 10, Background: colFilterBG, CornerRadius: 20,
+		AlignItems: core.AlignCenter, Gap: pillGap, Background: colFilterBG, CornerRadius: 20,
 		Padding: core.Symmetric(4, 10), Color: colText,
 	}, children...)
 }
